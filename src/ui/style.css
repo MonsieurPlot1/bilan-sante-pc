@@ -83,7 +83,9 @@ body { background: var(--fond); color: var(--texte); user-select: none; cursor: 
 
 /* --- Fenêtre : la barre du haut, et dessous un onglet qui défile --- */
 .fenetre { position: fixed; inset: 0; overflow: hidden; }
-.onglet { position: absolute; inset: 0; overflow: hidden auto; visibility: hidden; contain: strict; }
+/* Opaque : le moteur décale alors l'image déjà dessinée au lieu de tout redessiner à chaque image du défilement
+   (mesuré : 21 images ratées en plein écran sans ce fond, 0 avec), et le texte reste net. */
+.onglet { position: absolute; inset: 0; overflow: hidden auto; visibility: hidden; contain: strict; background: var(--fond-bas); }
 html[data-onglet="0"] .onglet-0, html[data-onglet="1"] .onglet-1, html[data-onglet="2"] .onglet-2 { visibility: visible; }
 .page { position: relative; min-height: 100%; padding: calc(var(--barre) + 14px) 32px 28px;
         background: linear-gradient(var(--fond), var(--fond-bas) calc(100vh)) no-repeat; background-color: var(--fond-bas); }

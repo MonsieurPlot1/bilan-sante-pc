@@ -692,6 +692,13 @@ mod tests {
     }
 
     #[test]
+    fn onglets_opaques_pour_un_defilement_fluide() {
+        // Sans ce fond, le moteur redessine toute la page à chaque image du défilement.
+        let regle = STYLE.lines().find(|ligne| ligne.starts_with(".onglet {")).expect("règle des onglets");
+        assert!(regle.contains("background: var(--fond-bas)"));
+    }
+
+    #[test]
     fn pas_de_blocage_par_le_reglage_de_windows() {
         // Les animations ne dépendent pas du réglage « Effets d'animation » de Windows.
         assert!(!STYLE.replace("Jamais de @media (prefers-reduced-motion)", "").contains("prefers-reduced-motion"));

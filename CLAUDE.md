@@ -39,7 +39,9 @@ Interface dans l'esprit Apple (verre dépoli sur une lueur douce) : composants e
 matières et échelle typographique dans `src/ui/style.css` (police Segoe UI Variable). `src/ui/appli.js` : seulement ce
 qui doit se faire image par image (anneau du score, défilement à la molette, verre de la barre du haut, infobulles,
 textes coupés au milieu, fondus). Jamais de `prefers-reduced-motion` : les animations ne dépendent pas du réglage de
-Windows. La barre du haut en verre est posée au-dessus des pages (`backdrop-filter`).
+Windows. La barre du haut en verre est posée au-dessus des pages (`backdrop-filter`). Les onglets (`.onglet`) gardent
+un fond opaque : sans lui, le moteur redessine la page à chaque image du défilement (test
+`onglets_opaques_pour_un_defilement_fluide`).
 Infobulles : seulement pour un bouton à icône seule, un terme technique ou une info visible nulle part ailleurs
 (jamais pour répéter un texte affiché, sauf s'il est coupé) : attribut `data-bulle`, ou `TexteCoupe` pour un texte
 coupé ; jamais `title`, qui donnerait la bulle du navigateur.
