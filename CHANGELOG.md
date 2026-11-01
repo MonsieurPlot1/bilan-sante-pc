@@ -1,5 +1,16 @@
 # Journal des versions
 
+## v0.6.1 - 2026-11-01
+
+- L'onglet Stockage analyse un disque environ 3 fois plus vite, avec les mêmes résultats.
+- Fenêtre réduite, l'application libère de la mémoire : environ 200 Mo au lieu de 290 Mo au repos.
+- Un disque USB lent à répondre ne fige plus la fenêtre.
+- Si la fenêtre ne peut pas s'ouvrir ou si l'application doit se fermer sur une erreur, un message le dit au lieu de
+  ne rien montrer.
+- Petites corrections : le bouton « Copier » réessaie si le presse-papiers est occupé et prévient en cas d'échec,
+  l'anneau du score reste net en changeant d'écran, et changer vite de mode clair ou sombre ne fait plus hésiter la
+  barre de titre.
+
 ## v0.6.0 - 2026-11-01
 
 - L'application a été entièrement réécrite en Rust : mêmes pages, mêmes analyses, mêmes conseils. Ton historique et
