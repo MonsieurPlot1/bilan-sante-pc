@@ -111,7 +111,13 @@ pub fn ouvrir_nvidia(url: &str) -> Result<Reponse, String> {
         return Err(format!("réponse de NVIDIA : {}", reponse.status()));
     }
     let taille = reponse.headers().get("Content-Length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or(0);
-    Ok((taille, Box::new(reponse.into_body().with_config().limit(u64::MAX).reader())))
+    Ok((taille, Box::new(reponse.into_body().into_reader())))
+}
+
+/// Aucun test n'utilise le réseau.
+#[cfg(test)]
+pub fn ouvrir_nvidia(_url: &str) -> Result<Reponse, String> {
+    panic!("un test a tenté d'utiliser le réseau")
 }
 
 /// Télécharge le pilote NVIDIA `derniere` dans `base`\pilotes ; None si `arret()` devient vrai.

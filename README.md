@@ -13,6 +13,7 @@ complémentaires », puis sur « Exécuter quand même ».
 L'application s'installe pour toi seul, sans droits d'administrateur, dans
 `%LOCALAPPDATA%\Programs\BilanSantePC`, avec un raccourci dans le menu Démarrer. Pour la désinstaller :
 Paramètres > Applications > Applications installées. Ton historique et tes réglages sont gardés.
+L'application s'affiche avec WebView2, présent d'origine sur Windows 11.
 
 ## Ce qu'elle lit
 
@@ -75,9 +76,8 @@ bande (2,4, 5 ou 6 GHz) et norme du Wi-Fi, vitesse de la liaison. Rien n'est env
 
 Le bouton « Lancer le test » mesure la vraie connexion internet : le ping (temps de réaction), puis la
 vitesse de téléchargement et d'envoi, avec le serveur de test de Cloudflare le plus proche
-(`speed.cloudflare.com`, sans compte). C'est le seul moment où l'application utilise le réseau, et
-seulement sur ce clic : elle échange des données de test tirées au hasard (au plus 350 Mo, sur la fibre)
-et rien d'autre. Le résultat dit ce que la connexion permet (vidéo en 4K, appels vidéo, jeux en ligne…) et,
+(`speed.cloudflare.com`, sans compte). Pour ce test, l'application n'utilise le réseau que sur ce clic :
+elle échange des données de test tirées au hasard (au plus 350 Mo, sur la fibre) et rien d'autre. Le résultat dit ce que la connexion permet (vidéo en 4K, appels vidéo, jeux en ligne…) et,
 s'il y en a, ce qui la freine (signal Wi-Fi faible, Wi-Fi en 2,4 GHz, liaison avec la box qui plafonne,
 ping élevé). Il n'est pas enregistré et n'entre pas dans le score. Le serveur de Cloudflare refuse les
 tests trop rapprochés depuis une même connexion : l'application dit alors combien de temps attendre.
@@ -125,7 +125,8 @@ dossier ; le temps d'une mise à jour des pilotes, dans `pilotes`, effacé ensui
   l'encadré « Depuis la dernière fois » (avec l'évolution du disque sur le dernier mois) et le graphique.
   Aucun nom de programme ni de fichier. Le bouton « Effacer l'historique » le supprime.
 - `reglages.json` : le mode clair ou sombre choisi avec le bouton en haut de la fenêtre (sans ce
-  fichier, l'application suit le mode de Windows).
+  fichier, l'application suit le mode de Windows) ;
+- `webview` : le dossier de travail de WebView2, le moteur de Windows qui dessine la fenêtre.
 
 Le bouton « Enregistrer le rapport » crée une page HTML, uniquement à l'endroit que tu choisis.
 Ton dossier personnel y apparaît sous la forme `%USERPROFILE%`, sans ton nom d'utilisateur.
@@ -134,21 +135,18 @@ Ton dossier personnel y apparaît sous la forme `%USERPROFILE%`, sans ton nom d'
 
 Le score sur 100 additionne les points de chaque partie : Démarrage 25, Disque 25,
 Mémoire et processeur 20, Redémarrage 15, Batterie 15. Sans batterie, ou si son usure n'est pas
-mesurable, ses points vont aux autres parties (30, 30, 25 et 15). Tous les seuils sont dans `config.py`.
+mesurable, ses points vont aux autres parties (30, 30, 25 et 15). Tous les seuils sont dans `src/config.rs`.
 Les scores d'une version du calcul ne se comparent pas avec ceux d'une autre (calcul v4 depuis
 que les programmes désactivés au démarrage ne comptent plus).
 
 ## Lancer en mode développement
 
-Python 3.15 sous Windows 11.
+Rust sous Windows 11 (avec les outils de compilation C++ de Visual Studio).
 
 ```
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-python main.py           # interface
-python main.py --cli     # résultat dans le terminal
-python -m pytest         # tests
+cargo run                # interface
+cargo run -- --cli       # résultat dans le terminal
+cargo test               # tests
 ```
 
 ## Compiler le .exe
@@ -158,7 +156,7 @@ build.bat
 ```
 
 L'application est dans `dist\BilanSantePC\BilanSantePC.exe`, et son installateur dans
-`dist\BilanSantePC-Installation-vX.Y.Z.exe` (version lue dans `config.py`). L'installateur est fabriqué par
+`dist\BilanSantePC-Installation-vX.Y.Z.exe` (version lue dans `Cargo.toml`). L'installateur est fabriqué par
 Inno Setup 6 (`winget install JRSoftware.InnoSetup`) à partir de `installateur.iss`. Pour une version
 publiée, joins cet installateur à la release GitHub : c'est lui que les mises à jour téléchargent et
 lancent. L'icône vient de `assets\icon.ico`

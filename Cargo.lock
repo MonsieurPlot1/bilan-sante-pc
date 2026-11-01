@@ -10,7 +10,6 @@ dependencies = [
  "blake2",
  "chrono",
  "dioxus",
- "native-tls",
  "rfd 0.15.4",
  "roxmltree",
  "serde",

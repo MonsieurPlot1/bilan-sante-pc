@@ -1,20 +1,19 @@
 @echo off
-rem Fabrique dist\BilanSantePC\BilanSantePC.exe avec PyInstaller, puis son installateur avec Inno Setup :
-rem dist\BilanSantePC-Installation-vX.Y.Z.exe (version lue dans config.py).
+rem Fabrique dist\BilanSantePC\BilanSantePC.exe avec Cargo, puis son installateur avec Inno Setup :
+rem dist\BilanSantePC-Installation-vX.Y.Z.exe (version lue dans Cargo.toml).
 setlocal
 cd /d "%~dp0"
 
-rem Python du venv du projet s'il existe, sinon celui du PATH.
-set PYTHON=python
-if exist .venv\Scripts\python.exe set PYTHON=.venv\Scripts\python.exe
-
-rem Icone : assets\icon.ico, celle du .exe, et copiee a cote pour la fenetre (ui\theme.py).
-set ICONE=
-if exist assets\icon.ico set ICONE=--icon assets\icon.ico --add-data "assets\icon.ico;assets"
-
-%PYTHON% -m PyInstaller --noconfirm --clean --onedir --windowed --name BilanSantePC %ICONE% main.py
+cargo build --release
 if errorlevel 1 (
     echo La compilation a echoue.
+    exit /b 1
+)
+if exist dist\BilanSantePC rmdir /s /q dist\BilanSantePC
+mkdir dist\BilanSantePC
+copy /y target\release\BilanSantePC.exe dist\BilanSantePC\BilanSantePC.exe >nul
+if errorlevel 1 (
+    echo La copie du .exe a echoue : l'application est peut-etre ouverte.
     exit /b 1
 )
 echo Termine : dist\BilanSantePC\BilanSantePC.exe
@@ -27,7 +26,7 @@ if not defined ISCC (
     echo Inno Setup introuvable : pas d'installateur. Installe-le avec : winget install JRSoftware.InnoSetup
     exit /b 1
 )
-for /f %%v in ('%PYTHON% -c "import config; print(config.VERSION)"') do set VERSION=%%v
+for /f %%v in ('powershell -NoProfile -Command "(Select-String -Path Cargo.toml -Pattern '^version = .(.+).$' | Select-Object -First 1).Matches.Groups[1].Value"') do set VERSION=%%v
 "%ISCC%" /Q /DVersion=%VERSION% installateur.iss
 if errorlevel 1 (
     echo La fabrication de l'installateur a echoue.

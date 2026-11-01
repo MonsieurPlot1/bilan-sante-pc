@@ -19,15 +19,16 @@ use sha2::{Digest, Sha256};
 use crate::config;
 use crate::journal;
 
+#[cfg(test)]
 pub const DEPOT: &str = "MonsieurPlot1/bilan-sante-pc";
 pub const PAGE: &str = "https://github.com/MonsieurPlot1/bilan-sante-pc/releases";
 /// Seule adresse d'où un fichier est téléchargé.
 pub const ORIGINE: &str = "https://github.com/MonsieurPlot1/bilan-sante-pc/releases/download/";
-#[cfg(not(test))]
 const API: &str = "https://api.github.com/repos/MonsieurPlot1/bilan-sante-pc/releases?per_page=20"; // les plus récentes d'abord
 const DELAI: u64 = 15; // secondes sans réponse de GitHub avant d'abandonner
 
 pub const PREFIXE_INSTALLATEUR: &str = "BilanSantePC-Installation-"; // BilanSantePC-Installation-vX.Y.Z.exe, joint à chaque version
+#[cfg(test)]
 pub const NOM_EXE: &str = "BilanSantePC.exe"; // nom donné par installateur.iss
 const TAILLE_MAX: i64 = 500 * 1024 * 1024; // au-delà, ce n'est pas l'application
 const BLOC: usize = 256 * 1024;
@@ -51,7 +52,8 @@ pub fn agent_avec(delai: Duration, corps: Option<Duration>) -> ureq::Agent {
         .timeout_recv_response(Some(delai))
         .timeout_recv_body(corps)
         .http_status_as_error(false)
-        .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build())
+        .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls)
+            .root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
         .build()
         .new_agent()
 }
@@ -231,13 +233,11 @@ fn lire_reponse(reponse: Result<Vec<u8>, String>) -> Option<Nouvelle> {
     }
 }
 
-#[cfg(not(test))]
 fn entete_agent() -> String {
     format!("BilanSantePC/{}", config::VERSION)
 }
 
 /// Réponse HTTPS de GitHub, en entier (redirections suivies).
-#[cfg(not(test))]
 fn lire_api() -> Result<Vec<u8>, String> {
     let mut reponse = agent(Duration::from_secs(DELAI)).get(API).header("User-Agent", entete_agent())
         .header("Accept", "application/vnd.github+json").call().map_err(|e| e.to_string())?;
@@ -248,7 +248,6 @@ fn lire_api() -> Result<Vec<u8>, String> {
 }
 
 /// La nouvelle version publiée sur GitHub, ou None : déjà à jour, hors ligne, GitHub injoignable…
-#[cfg(not(test))]
 pub fn chercher() -> Option<Nouvelle> {
     lire_reponse(lire_api())
 }
@@ -273,7 +272,6 @@ pub fn installable(nouvelle: &Nouvelle, dossier: Option<&Path>) -> bool {
 }
 
 /// Au lancement : efface ce qui reste d'une mise à jour, puis cherche une nouvelle version.
-#[cfg(not(test))]
 pub fn verifier() -> Option<Nouvelle> {
     nettoyer(dossier_application().as_deref());
     chercher()
@@ -283,14 +281,13 @@ pub fn verifier() -> Option<Nouvelle> {
 pub type Ouvrir<'a> = &'a dyn Fn(&str) -> Result<Box<dyn Read + Send>, String>;
 
 /// Ouvre un fichier joint à une version sur GitHub (redirections suivies : ils sont servis par un autre serveur).
-#[cfg(not(test))]
 pub fn ouvrir_github(url: &str) -> Result<Box<dyn Read + Send>, String> {
     let reponse = agent_avec(Duration::from_secs(DELAI), None).get(url).header("User-Agent", entete_agent())
         .call().map_err(|e| e.to_string())?;
     if reponse.status() != 200 {
         return Err(format!("réponse de GitHub : {}", reponse.status()));
     }
-    Ok(Box::new(reponse.into_body().with_config().limit(u64::MAX).reader()))
+    Ok(Box::new(reponse.into_body().into_reader()))
 }
 
 /// Télécharge `fichier` dans `destination`, en vérifiant sa taille et son empreinte.
@@ -360,6 +357,12 @@ pub fn lancer_installation(installateur: &Path, dossier_app: &Path) -> std::io::
         .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
         .spawn()
         .map(|_| ())
+}
+
+/// Aucun test ne lance l'installateur.
+#[cfg(test)]
+pub fn lancer_installation(_installateur: &Path, _dossier_app: &Path) -> std::io::Result<()> {
+    panic!("un test a tenté de lancer l'installateur")
 }
 
 /// Efface ce qui reste d'une mise à jour (installateur téléchargé, ancienne version mise de côté).
@@ -598,6 +601,18 @@ mod tests {
                 || script.contains(&format!("OutputBaseFilename={PREFIXE_INSTALLATEUR}v{{#Version}}\r\n")));
         assert!(script.contains(&format!("{{app}}\\{NOM_EXE}")));
         assert!(script.contains(&format!("{{app}}\\{TEMPORAIRE}")) && script.contains(&format!("{{app}}\\{ANCIENNE}")));
+    }
+
+    /// Le vrai téléchargement depuis GitHub, empreinte comprise. Il utilise le réseau : seulement à la demande, avec
+    /// `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn vrai_telechargement_depuis_github() {
+        let versions: Vec<Value> = serde_json::from_slice(&lire_api().unwrap()).unwrap();
+        let fichier = versions.iter().find_map(installateur_de).expect("un installateur publié");
+        let dossier = tempfile::tempdir().unwrap();
+        let chemin = telecharger(&fichier, dossier.path(), &ouvrir_github, &mut |_| {}, &|| false).unwrap().unwrap();
+        assert_eq!(fs::metadata(chemin).unwrap().len() as i64, fichier.taille);
     }
 
     #[test]

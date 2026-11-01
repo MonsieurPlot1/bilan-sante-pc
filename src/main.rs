@@ -1,6 +1,7 @@
 //! Bilan santé PC : lance l'interface, ou le mode terminal avec `BilanSantePC.exe --cli`.
 
 #![cfg_attr(not(test), windows_subsystem = "windows")]
+#![cfg_attr(test, allow(dead_code))] // ce qui utilise le réseau ou lance un programme n'existe pas dans les tests
 
 mod analyse;
 mod config;
@@ -8,6 +9,7 @@ mod historique;
 mod journal;
 mod modules;
 mod systeme;
+mod ui;
 
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
@@ -52,5 +54,7 @@ fn main() {
     journal::configurer(None);
     if std::env::args().any(|argument| argument == "--cli") {
         cli();
+        return;
     }
+    ui::lancer_interface();
 }

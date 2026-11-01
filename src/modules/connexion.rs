@@ -585,6 +585,29 @@ impl Banc for BancReel {
     }
 }
 
+/// Aucun test n'utilise le réseau.
+#[cfg(test)]
+pub struct BancReel;
+
+#[cfg(test)]
+impl Banc for BancReel {
+    fn liaison(&self) -> Liaison {
+        panic!("un test a tenté d'utiliser le réseau")
+    }
+
+    fn trafic(&self, _lien: &Liaison) -> Option<(Instant, u64)> {
+        panic!("un test a tenté d'utiliser le réseau")
+    }
+
+    fn pings(&self, _progression: &mut dyn FnMut(f64, Option<f64>), _arret: &dyn Fn() -> bool) -> Result<Option<Vec<f64>>, Panne> {
+        panic!("un test a tenté d'utiliser le réseau")
+    }
+
+    fn debit(&self, _sens: &str, _progression: &mut dyn FnMut(f64, Option<f64>), _arret: &dyn Fn() -> bool) -> Result<Option<f64>, Panne> {
+        panic!("un test a tenté d'utiliser le réseau")
+    }
+}
+
 // --- Ce que le test veut dire, en français simple ---
 
 /// « 1 201 » : chiffres groupés par trois, à la française.

@@ -16,12 +16,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 chrono = "0.4"
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
-native-tls = "0.2"
 roxmltree = "0.21"
 blake2 = "0.10"
 sha2 = "0.10"
 base64 = "0.22"
-rfd = { version = "0.15", default-features = false, features = ["common-controls-v6"] }
+rfd = { version = "0.15", default-features = false }
 windows-link = "0.2"
 
 [dependencies.windows-sys]

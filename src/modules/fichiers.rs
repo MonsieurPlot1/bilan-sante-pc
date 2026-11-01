@@ -201,6 +201,30 @@ mod tests {
     }
 
     #[test]
+    fn suppression_definitive() {
+        // Pour de vrai, dans un dossier temporaire : un fichier, puis un dossier et son contenu.
+        let temporaire = tempfile::tempdir().unwrap();
+        let fichier = temporaire.path().join("a supprimer.txt");
+        fs::write(&fichier, "x").unwrap();
+        let dossier = temporaire.path().join("dossier à supprimer");
+        fs::create_dir_all(dossier.join("sous")).unwrap();
+        fs::write(dossier.join("sous").join("b.txt"), "y").unwrap();
+        let temoin = temporaire.path().join("temoin.txt");
+        fs::write(&temoin, "z").unwrap();
+        supprimer(&fichier.to_string_lossy(), 0).unwrap();
+        supprimer(&dossier.to_string_lossy(), 0).unwrap();
+        assert!(!fichier.exists() && !dossier.exists());
+        assert!(temoin.exists()); // rien d'autre ne part
+    }
+
+    #[test]
+    fn chemins_refuses() {
+        for chemin in ["relatif.txt", r"C:\dossier\*", r"C:\dossier\fichier?.txt", "C:\\"] {
+            assert!(supprimer(chemin, 0).is_err(), "{chemin}");
+        }
+    }
+
+    #[test]
     fn nombre_de_constats() {
         assert_eq!(resultat(0, 0, 0, Vec::new(), 0).constats.len(), 2);
         assert_eq!(resultat(5, 5, 0, vec![("Edge".into(), 1)], 7).constats.len(), 4);

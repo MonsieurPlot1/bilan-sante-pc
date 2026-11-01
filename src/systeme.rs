@@ -3,7 +3,7 @@
 //! Lecture seule, sauf `ouvrir` (comme un double-clic). Tout passe par les fonctions publiques et documentées de
 //! Windows.
 
-use std::ffi::{OsStr, OsString, c_void};
+use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
@@ -348,13 +348,6 @@ pub fn etat_batterie() -> Option<(f64, bool)> {
     }
     Some((etat.BatteryLifePercent as f64, etat.ACLineStatus == 1))
 }
-
-/// Pointeur nul de type quelconque, pour les paramètres facultatifs de Windows.
-pub fn nul<T>() -> *mut T {
-    std::ptr::null_mut()
-}
-
-pub type Pointeur = *mut c_void;
 
 #[cfg(test)]
 mod tests {

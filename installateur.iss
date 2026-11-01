@@ -1,4 +1,4 @@
-﻿; Installateur de Bilan santé PC (Inno Setup 6), fabriqué par build.bat :
+; Installateur de Bilan santé PC (Inno Setup 6), fabriqué par build.bat :
 ;   ISCC.exe /DVersion=X.Y.Z installateur.iss   ->   dist\BilanSantePC-Installation-vX.Y.Z.exe
 ;
 ; Installation pour l'utilisateur seul, sans droits d'administrateur : %LOCALAPPDATA%\Programs\BilanSantePC.
@@ -6,7 +6,8 @@
 ;   /SILENT /SUPPRESSMSGBOXES /NORESTART /DIR=<dossier de l'application> /ATTENDRE=<pid de l'application>
 ; Il attend alors que l'application se ferme, la remplace dans son dossier, puis la rouvre.
 ; L'ancienne version est d'abord mise de côté (.ancienne-version, effacé au lancement suivant) : rien d'elle ne reste
-; mêlé à la nouvelle, et elle est remise en place si l'installation échoue.
+; mêlé à la nouvelle, et elle est remise en place si l'installation échoue. Le dossier _internal n'existe que dans les
+; versions écrites en Python (jusqu'à la v0.5.6) : une mise à jour depuis l'une d'elles le met de côté comme le reste.
 
 #ifndef Version
   #error Version manquante : ISCC.exe /DVersion=X.Y.Z installateur.iss
