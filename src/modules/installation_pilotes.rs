@@ -5,6 +5,7 @@
 //! 2. PowerShell est lancé en administrateur (Windows demande l'autorisation) : il installe les pilotes choisis de
 //!    Windows Update, puis le pilote NVIDIA, après avoir vérifié qu'il est bien signé par NVIDIA. Il note où il en est
 //!    dans un fichier que l'application lit, puis son résultat.
+//!
 //! Rien d'autre n'est installé ni modifié. Aucun point de restauration n'est créé (à la demande de l'utilisateur).
 
 use std::fs;
@@ -228,7 +229,7 @@ fn lancer_en_administrateur(fichier: &str, parametres: &str, fenetre: isize) -> 
 /// Aucun test n'installe rien.
 #[cfg(test)]
 fn lancer_en_administrateur(_fichier: &str, _parametres: &str, _fenetre: isize) -> Result<isize, Refus> {
-    let _ = (SEE_MASK_NOCLOSEPROCESS, size_of::<SHELLEXECUTEINFOW>(), SW_HIDE, ShellExecuteExW as usize, GetLastError as usize, ERREUR_ANNULEE);
+    let _ = (SEE_MASK_NOCLOSEPROCESS, size_of::<SHELLEXECUTEINFOW>(), SW_HIDE, ShellExecuteExW as *const (), GetLastError as *const (), ERREUR_ANNULEE);
     panic!("un test a tenté d'installer des pilotes")
 }
 
@@ -450,7 +451,7 @@ mod tests {
         assert!(!fichier_etat(base.path()).exists());
         assert!(recus.starts_with("-NoProfile -NonInteractive -ExecutionPolicy Bypass "));
         let code = base64::engine::general_purpose::STANDARD.decode(recus.rsplit(' ').next().unwrap()).unwrap();
-        let mots: Vec<u16> = code.chunks_exact(2).map(|m| u16::from_le_bytes([m[0], m[1]])).collect();
+        let mots: Vec<u16> = code.as_chunks::<2>().0.iter().map(|m| u16::from_le_bytes(*m)).collect();
         assert_eq!(String::from_utf16(&mots).unwrap(), script(&ids, Some(&paquet), &fichier_etat(base.path())).unwrap());
     }
 

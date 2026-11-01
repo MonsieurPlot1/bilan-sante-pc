@@ -111,6 +111,7 @@ html[data-onglet="0"] .onglet-0, html[data-onglet="1"] .onglet-1, html[data-ongl
                  -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); border-bottom: 1px solid var(--separateur); }
 .barre::after { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 14px; opacity: var(--verre);
                 background: linear-gradient(var(--fond), transparent); }
+.barre:not(.en-verre)::before, .barre:not(.en-verre)::after { display: none; } /* page en haut : rien à calculer */
 .barre > * { position: relative; z-index: 1; }
 .identite { display: flex; align-items: center; gap: 10px; }
 .identite img { width: 28px; height: 28px; }

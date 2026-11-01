@@ -109,6 +109,7 @@ pub fn PageConnexion() -> Element {
         valeurs.set((None, None, None));
         en_mesure.set(Some(("ping".to_string(), 0.0, "Connexion au serveur de test…".to_string())));
         spawn_forever(async move {
+            #[allow(clippy::result_large_err)]
             let fin = en_fond_avec(
                 move |avance: &mut dyn FnMut((String, f64, Option<f64>))| {
                     connexion::scan_avec(&connexion::BancReel, &mut |etape, part, valeur| avance((etape.to_string(), part, valeur)),

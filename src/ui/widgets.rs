@@ -105,7 +105,8 @@ pub fn Progression(valeur: f64) -> Element {
 /// est coupé (sinon, l'infobulle répéterait ce qui est déjà écrit).
 #[component]
 pub fn TexteCoupe(texte: String, #[props(default)] classe: String) -> Element {
-    rsx! { span { class: "coupe {classe}", "data-coupe": "{texte}", "{texte}" } }
+    // Écrit par appli.js, seul à toucher ce texte : il dépend de la largeur disponible.
+    rsx! { span { class: "coupe {classe}", "data-coupe": "{texte}" } }
 }
 
 /// Bas de chaque page : la promesse de l'application et sa version.

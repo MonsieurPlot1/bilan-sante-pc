@@ -16,12 +16,14 @@ use std::cmp::Reverse;
 use std::fs;
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Instant;
 
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Storage::FileSystem::GetCompressedFileSizeW;
 
-use crate::modules::disque::taille_lisible;
+use crate::modules::disque::{fils_pour, taille_lisible};
 use crate::modules::fichiers::{corbeille, dossier_temporaire};
 use crate::modules::score::{DOSSIERS_A_TRIER, Lien};
 use crate::systeme::{self, Cle, Espace, HKEY_CURRENT_USER, Valeur, dossier_parent, joindre, nom_fichier, normcase};
@@ -308,7 +310,7 @@ pub struct Personnels {
     pub incomplets: HashSet<String>,
 }
 
-/// Ce que le parcours additionne, catégorie par catégorie.
+/// Ce que le parcours additionne, catégorie par catégorie (un par fil de lecture, réunis à la fin).
 #[derive(Default)]
 struct Comptage {
     tailles: HashMap<&'static str, i64>,
@@ -354,6 +356,10 @@ impl Comptage {
                 dossiers.insert(dossier.to_string(), taille);
             }
         }
+        self.garder_si_gros(categorie, taille, chemin);
+    }
+
+    fn garder_si_gros(&mut self, categorie: &'static str, taille: i64, chemin: String) {
         let tas = self.fichiers.entry(categorie).or_default();
         if tas.len() < NB_ELEMENTS {
             tas.push(Reverse((taille, chemin)));
@@ -361,6 +367,37 @@ impl Comptage {
             tas.pop();
             tas.push(Reverse((taille, chemin)));
         }
+    }
+
+    /// Ajoute ce qu'un autre fil de lecture a compté.
+    fn fusionner(&mut self, autre: Comptage) {
+        for (cle, taille) in autre.tailles {
+            *self.tailles.entry(cle).or_default() += taille;
+        }
+        for (cle, elements) in autre.elements {
+            let total = self.elements.entry(cle).or_default();
+            for (chemin, taille) in elements {
+                *total.entry(chemin).or_default() += taille;
+            }
+        }
+        for (cle, dossiers) in autre.dossiers {
+            let total = self.dossiers.entry(cle).or_default();
+            for (chemin, taille) in dossiers {
+                *total.entry(chemin).or_default() += taille;
+            }
+        }
+        for (cle, tas) in autre.fichiers {
+            for Reverse((taille, chemin)) in tas {
+                self.garder_si_gros(cle, taille, chemin);
+            }
+        }
+        self.speciaux.extend(autre.speciaux);
+        self.octets += autre.octets;
+        self.nombre += autre.nombre;
+        self.illisibles += autre.illisibles;
+        self.personnels.fichiers.extend(autre.personnels.fichiers);
+        self.personnels.parents.extend(autre.personnels.parents);
+        self.personnels.incomplets.extend(autre.personnels.incomplets);
     }
 }
 
@@ -391,19 +428,39 @@ fn enfant(chemin: String, nom: &str, categorie: Option<&'static str>, element: &
 }
 
 /// Parcourt le disque depuis `racine` (rangé dans `categorie`, None : à classer) ; faux si l'arrêt a été demandé.
+/// Plusieurs dossiers sont lus en même temps (voir disque::fils_pour). `discret` : en priorité basse.
+/// `nouvelles(octets, fichiers)` donne régulièrement le total du moment.
+#[allow(clippy::too_many_arguments)]
 fn parcourir(racine: &str, comptage: &mut Comptage, regles: &HashMap<String, Regle>, lieux: &Lieux,
-             nouvelles: &mut dyn FnMut(&Comptage), arret: &dyn Fn() -> bool, categorie: Option<&'static str>) -> bool {
-    let mut pile: Vec<Contexte> = vec![(racine.to_string(), categorie, categorie.map(|_| racine.to_string()), 0)];
+             nouvelles: &mut dyn FnMut(i64, i64), arret: &(dyn Fn() -> bool + Sync), categorie: Option<&'static str>,
+             discret: bool) -> bool {
+    let mut depart: Vec<Contexte> = vec![(racine.to_string(), categorie, categorie.map(|_| racine.to_string()), 0)];
     for dossier in dossiers_windows_temporaires(lieux) {
         if normcase(&dossier).starts_with(&normcase(racine)) {
             let montre = Some(dossier.clone());
-            pile.push((dossier, Some("temporaires"), montre, 0));
+            depart.push((dossier, Some("temporaires"), montre, 0));
         }
     }
-    while let Some((dossier, categorie, element, reste)) = pile.pop() {
-        if arret() {
-            return false;
-        }
+    let (octets, nombre) = (AtomicI64::new(comptage.octets), AtomicI64::new(comptage.nombre));
+    let mut veille = || nouvelles(octets.load(Ordering::Relaxed), nombre.load(Ordering::Relaxed));
+    let parts = systeme::en_parallele(depart, fils_pour(racine), discret, Comptage::default, |contexte, part: &mut Comptage, suivants| {
+        let (octets_avant, nombre_avant) = (part.octets, part.nombre);
+        lire_dossier(contexte, racine, part, regles, suivants);
+        octets.fetch_add(part.octets - octets_avant, Ordering::Relaxed);
+        nombre.fetch_add(part.nombre - nombre_avant, Ordering::Relaxed);
+    }, arret, Some(&mut veille));
+    let Some(parts) = parts else { return false };
+    for part in parts {
+        comptage.fusionner(part);
+    }
+    nouvelles(comptage.octets, comptage.nombre);
+    true
+}
+
+/// Compte le contenu d'un dossier et ajoute ses sous-dossiers à `suivants`.
+fn lire_dossier(contexte: Contexte, racine: &str, comptage: &mut Comptage, regles: &HashMap<String, Regle>, suivants: &mut Vec<Contexte>) {
+    let (dossier, categorie, element, reste) = contexte;
+    {
         let entrees = match fs::read_dir(&dossier) {
             Ok(entrees) => entrees,
             Err(_) => {
@@ -412,7 +469,7 @@ fn parcourir(racine: &str, comptage: &mut Comptage, regles: &HashMap<String, Reg
                 if categorie.is_none() {
                     comptage.personnels.incomplets.insert(dossier);
                 }
-                continue;
+                return;
             }
         };
         for entree in entrees {
@@ -441,7 +498,7 @@ fn parcourir(racine: &str, comptage: &mut Comptage, regles: &HashMap<String, Reg
                         comptage.personnels.parents.insert(chemin, dossier.clone());
                     }
                 }
-                pile.extend(suite);
+                suivants.extend(suite);
                 continue;
             }
             // Sous Windows, ces informations viennent de la lecture du dossier : pas d'accès au fichier.
@@ -462,9 +519,7 @@ fn parcourir(racine: &str, comptage: &mut Comptage, regles: &HashMap<String, Reg
                 }
             }
         }
-        nouvelles(comptage);
     }
-    true
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -503,7 +558,7 @@ pub struct Stockage {
     pub categories: Vec<Categorie>,
     pub fichiers: i64,
     pub illisibles: i64,
-    pub personnels: Personnels, // pour doublons::chercher
+    pub personnels: Arc<Personnels>, // pour doublons::chercher (partagé : l'analyse s'affiche sans le recopier)
     pub duree: f64,
 }
 
@@ -557,7 +612,7 @@ pub fn disque_systeme() -> String {
 ///
 /// `progression(octets comptés, fichiers comptés)` est appelée régulièrement pendant le parcours.
 /// Renvoie None si `arret()` devient vrai avant la fin.
-pub fn scan(racine: &str, progression: &mut dyn FnMut(i64, i64), arret: &dyn Fn() -> bool) -> Result<Option<Stockage>, String> {
+pub fn scan(racine: &str, progression: &mut dyn FnMut(i64, i64), arret: &(dyn Fn() -> bool + Sync)) -> Result<Option<Stockage>, String> {
     let usage = systeme::espace_disque(racine).map_err(|erreur| erreur.to_string())?;
     // La Corbeille du disque est mesurée par Windows : son dossier n'est pas parcouru.
     let dans_corbeille = corbeille(Some(racine)).unwrap_or(0);
@@ -565,19 +620,19 @@ pub fn scan(racine: &str, progression: &mut dyn FnMut(i64, i64), arret: &dyn Fn(
 }
 
 fn scan_avec(racine: &str, lieux: &Lieux, usage: Espace, dans_corbeille: i64, intervalle: f64,
-             progression: &mut dyn FnMut(i64, i64), arret: &dyn Fn() -> bool) -> Option<Stockage> {
+             progression: &mut dyn FnMut(i64, i64), arret: &(dyn Fn() -> bool + Sync)) -> Option<Stockage> {
     let debut = Instant::now();
     let mut comptage = Comptage::default();
     comptage.tailles.insert("corbeille", dans_corbeille);
     comptage.octets += dans_corbeille;
     let mut derniere: Option<Instant> = None;
-    let mut nouvelles = |comptage: &Comptage| {
+    let mut nouvelles = |octets: i64, nombre: i64| {
         if derniere.is_none_or(|moment| moment.elapsed().as_secs_f64() >= intervalle) {
             derniere = Some(Instant::now());
-            progression(comptage.octets, comptage.nombre);
+            progression(octets, nombre);
         }
     };
-    if !parcourir(racine, &mut comptage, &regles_emplacements(racine, lieux), lieux, &mut nouvelles, arret, None) {
+    if !parcourir(racine, &mut comptage, &regles_emplacements(racine, lieux), lieux, &mut nouvelles, arret, None, true) {
         return None;
     }
     let taille_de = |cle: &str, comptage: &Comptage| comptage.tailles.get(cle).copied().unwrap_or(0);
@@ -612,7 +667,7 @@ fn scan_avec(racine: &str, lieux: &Lieux, usage: Espace, dans_corbeille: i64, in
     }
     Some(Stockage { constats, racine: racine.to_string(), total: usage.total, utilise: usage.utilise, libre: usage.libre,
                     categories, fichiers: comptage.nombre, illisibles: comptage.illisibles,
-                    personnels: comptage.personnels, duree: debut.elapsed().as_secs_f64() })
+                    personnels: Arc::new(comptage.personnels), duree: debut.elapsed().as_secs_f64() })
 }
 
 // --- Suppression : seulement sur un clic « Supprimer » de la page, après confirmation ---
@@ -693,7 +748,7 @@ pub fn contenu(chemin: &str, categorie: Option<&'static str>, lieux: &Lieux) -> 
     let infos = fs::symlink_metadata(chemin)?;
     if infos.is_dir() {
         let disque = format!("{}\\", &chemin[..chemin.find('\\').unwrap_or(chemin.len())]);
-        parcourir(chemin, &mut comptage, &regles_emplacements(&disque, lieux), lieux, &mut |_| {}, &|| false, contexte);
+        parcourir(chemin, &mut comptage, &regles_emplacements(&disque, lieux), lieux, &mut |_, _| {}, &|| false, contexte, false);
     } else if let Some(contexte) = contexte {
         comptage.ajouter(contexte, taille_sur_disque(chemin, infos.file_attributes(), infos.file_size() as i64));
     } else if infos.file_attributes() & FICHIER_SYSTEME == 0 {
@@ -746,7 +801,8 @@ pub fn retirer(resultat: &mut Stockage, chemin: &str, dossier: bool, enleve: &Ha
 #[cfg(test)]
 pub fn tests_personnels(racine: &str, lieux: &Lieux) -> Personnels {
     let espace = Espace { total: 1_000_000_000, utilise: 100_000_000, libre: 900_000_000 };
-    scan_avec(racine, lieux, espace, 0, 0.0, &mut |_, _| {}, &|| false).expect("pas d'arrêt demandé").personnels
+    let lu = scan_avec(racine, lieux, espace, 0, 0.0, &mut |_, _| {}, &|| false).expect("pas d'arrêt demandé");
+    (*lu.personnels).clone()
 }
 
 #[cfg(test)]

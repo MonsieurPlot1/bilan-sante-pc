@@ -255,8 +255,20 @@ pub fn chercher() -> Option<Nouvelle> {
 /// Dossier de l'application installée (celui du .exe) ; None quand elle tourne depuis le dossier de compilation.
 pub fn dossier_application() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let dossier = exe.parent()?.to_path_buf();
-    if exe.components().any(|partie| partie.as_os_str().eq_ignore_ascii_case("target")) { None } else { Some(dossier) }
+    if dans_la_compilation(&exe) { None } else { exe.parent().map(Path::to_path_buf) }
+}
+
+/// Vrai pour un .exe de target\debug ou target\release (et leur dossier deps, pour les tests). Un dossier d'installation
+/// qui s'appellerait simplement « target » reste une installation.
+fn dans_la_compilation(exe: &Path) -> bool {
+    let noms: Vec<String> = exe.components().rev().skip(1).take(3)
+        .map(|partie| partie.as_os_str().to_string_lossy().to_lowercase()).collect();
+    let profil = |nom: &String| nom == "debug" || nom == "release";
+    match noms.as_slice() {
+        [a, b, ..] if profil(a) && b == "target" => true,
+        [a, b, c] => a == "deps" && profil(b) && c == "target",
+        _ => false,
+    }
 }
 
 /// Vrai si la nouvelle version peut s'installer toute seule : application installée, installateur publié, et
@@ -583,6 +595,14 @@ mod tests {
         assert_eq!(fs::read_dir(dossier.path()).unwrap().count(), 0); // l'essai d'écriture ne laisse rien
         assert!(!installable(&Nouvelle { installateur: None, ..nouvelle.clone() }, Some(dossier.path())));
         assert!(!installable(&nouvelle, Some(&dossier.path().join("protege-absent")))); // écriture impossible
+    }
+
+    #[test]
+    fn dossier_de_compilation_reconnu() {
+        assert!(dans_la_compilation(Path::new(r"C:\Dev\app\target\release\BilanSantePC.exe")));
+        assert!(dans_la_compilation(Path::new(r"C:\Dev\app\target\debug\deps\BilanSantePC-1a2b.exe")));
+        assert!(!dans_la_compilation(Path::new(r"C:\target\BilanSantePC\BilanSantePC.exe")));
+        assert!(!dans_la_compilation(Path::new(r"C:\Users\moi\AppData\Local\Programs\BilanSantePC\BilanSantePC.exe")));
     }
 
     #[test]

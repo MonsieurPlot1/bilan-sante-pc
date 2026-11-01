@@ -6,8 +6,11 @@
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
-use windows_sys::Win32::Foundation::{ERROR_SUCCESS, FILETIME};
+use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS, FILETIME};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDriveStringsW, GetVolumeInformationW,
 };
@@ -18,7 +21,10 @@ use windows_sys::Win32::System::Registry::{
     RegOpenKeyExW, RegQueryValueExW,
 };
 use windows_sys::Win32::System::SystemInformation::{GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes, GetSystemTimes};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentThread, GetProcessTimes, GetSystemTimes, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+    THREAD_MODE_BACKGROUND_END,
+};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -50,7 +56,7 @@ pub fn dossier_parent(chemin: &str) -> &str {
     match chemin.rfind(['\\', '/']) {
         Some(position) => {
             let tete = chemin[..=position].trim_end_matches(['\\', '/']);
-            if tete.ends_with(':') { &chemin[..=position] } else if tete.is_empty() { &chemin[..=position] } else { tete }
+            if tete.ends_with(':') || tete.is_empty() { &chemin[..=position] } else { tete }
         }
         None => "",
     }
@@ -151,7 +157,7 @@ impl Valeur {
     fn lire(genre: u32, donnees: &[u8]) -> Self {
         match genre {
             REG_SZ | REG_EXPAND_SZ => {
-                let mots: Vec<u16> = donnees.chunks_exact(2).map(|m| u16::from_le_bytes([m[0], m[1]])).collect();
+                let mots: Vec<u16> = donnees.as_chunks::<2>().0.iter().map(|m| u16::from_le_bytes(*m)).collect();
                 Valeur::Texte(depuis_large(&mots))
             }
             REG_DWORD if donnees.len() >= 4 => {
@@ -213,20 +219,30 @@ impl Cle {
 
     /// Toutes les valeurs de la clé : (nom, valeur).
     pub fn valeurs(&self) -> Vec<(String, Valeur)> {
+        const TAILLE_MAX: usize = 16 * 1024 * 1024; // au-delà, la valeur est sautée : aucune de celles qu'on lit n'en approche
         let mut valeurs = Vec::new();
+        let mut nom = vec![0u16; 16384];
+        let mut donnees = vec![0u8; 64 * 1024];
         let mut numero = 0u32;
         loop {
-            let mut nom = vec![0u16; 16384];
-            let mut donnees = vec![0u8; 64 * 1024];
             let (mut taille_nom, mut genre, mut taille) = (nom.len() as u32, 0u32, donnees.len() as u32);
             let code = unsafe {
                 RegEnumValueW(self.0, numero, nom.as_mut_ptr(), &mut taille_nom, std::ptr::null(), &mut genre,
                               donnees.as_mut_ptr(), &mut taille)
             };
+            if code == ERROR_MORE_DATA {
+                // Valeur plus grosse que le tampon : ce n'est pas la fin de la liste.
+                if donnees.len() < TAILLE_MAX {
+                    donnees.resize((taille as usize).max(donnees.len() * 2).min(TAILLE_MAX), 0);
+                } else {
+                    numero += 1;
+                }
+                continue;
+            }
             if code != ERROR_SUCCESS {
                 return valeurs;
             }
-            valeurs.push((depuis_large(&nom), Valeur::lire(genre, &donnees[..taille as usize])));
+            valeurs.push((String::from_utf16_lossy(&nom[..taille_nom as usize]), Valeur::lire(genre, &donnees[..taille as usize])));
             numero += 1;
         }
     }
@@ -338,6 +354,93 @@ pub fn secondes_depuis_allumage() -> f64 {
     unsafe { GetTickCount64() as f64 / 1000.0 }
 }
 
+// --- Travail en parallèle ---
+
+/// Mode arrière-plan de Windows pour le thread courant : processeur, disque et mémoire en priorité basse, pour que
+/// l'analyse ne ralentisse pas ce que l'utilisateur fait à côté. Il se termine avec cet objet.
+pub struct ArrierePlan(bool);
+
+impl ArrierePlan {
+    pub fn commencer() -> Self {
+        ArrierePlan(unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) } != 0)
+    }
+}
+
+impl Drop for ArrierePlan {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END) };
+        }
+    }
+}
+
+/// Traite une liste de tâches avec `nb_fils` fils ; chaque tâche peut en ajouter d'autres (les sous-dossiers d'un
+/// dossier). Chaque fil remplit son propre résultat, créé par `creer`. Renvoie ces résultats, ou None si `arret()` est
+/// devenu vrai. `veille` est appelée régulièrement pendant le travail, dans le fil de l'appelant. `discret` : en priorité
+/// basse. Si une tâche panique, les autres s'arrêtent et la panique continue chez l'appelant.
+pub fn en_parallele<T: Send, R: Send>(depart: Vec<T>, nb_fils: usize, discret: bool, creer: impl Fn() -> R + Sync,
+                                      traiter: impl Fn(T, &mut R, &mut Vec<T>) + Sync, arret: &(dyn Fn() -> bool + Sync),
+                                      mut veille: Option<&mut dyn FnMut()>) -> Option<Vec<R>> {
+    struct File<T> {
+        taches: Vec<T>,
+        en_cours: usize,
+    }
+    let file = Mutex::new(File { taches: depart, en_cours: 0 });
+    let reveil = Condvar::new();
+    let stop = AtomicBool::new(false);
+    let prendre = || file.lock().unwrap_or_else(|erreur| erreur.into_inner());
+    let resultats = std::thread::scope(|fils| {
+        let travailleurs: Vec<_> = (0..nb_fils.max(1)).map(|_| fils.spawn(|| {
+            let _priorite = discret.then(ArrierePlan::commencer);
+            let mut resultat = creer();
+            let mut nouvelles = Vec::new();
+            loop {
+                let mut etat = prendre();
+                let tache = loop {
+                    if stop.load(Ordering::Relaxed) {
+                        return resultat;
+                    }
+                    if let Some(tache) = etat.taches.pop() {
+                        etat.en_cours += 1;
+                        break tache;
+                    }
+                    if etat.en_cours == 0 {
+                        reveil.notify_all(); // plus rien à faire, pour personne
+                        return resultat;
+                    }
+                    etat = reveil.wait(etat).unwrap_or_else(|erreur| erreur.into_inner());
+                };
+                drop(etat);
+                if arret() {
+                    stop.store(true, Ordering::Relaxed);
+                    reveil.notify_all();
+                    return resultat;
+                }
+                let lance = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| traiter(tache, &mut resultat, &mut nouvelles)));
+                if let Err(panique) = lance {
+                    stop.store(true, Ordering::Relaxed);
+                    reveil.notify_all();
+                    std::panic::resume_unwind(panique);
+                }
+                let mut etat = prendre();
+                etat.taches.append(&mut nouvelles);
+                etat.en_cours -= 1;
+                reveil.notify_all();
+            }
+        })).collect();
+        if let Some(veille) = veille.as_mut() {
+            while !travailleurs.iter().all(|fil| fil.is_finished()) {
+                veille();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        travailleurs.into_iter()
+            .map(|fil| fil.join().unwrap_or_else(|panique| std::panic::resume_unwind(panique)))
+            .collect::<Vec<R>>()
+    });
+    (!stop.load(Ordering::Relaxed)).then_some(resultats)
+}
+
 // --- Batterie ---
 
 /// Batterie vue par Windows : (niveau en %, branchée sur le secteur), None sur un PC sans batterie.
@@ -373,6 +476,55 @@ mod tests {
         assert!(!cle.valeurs().is_empty());
         assert!(cle.valeur("Cette valeur n'existe pas").is_none());
         assert!(Cle::ouvrir(HKEY_LOCAL_MACHINE, r"SOFTWARE\Cle\Qui\N\Existe\Pas", 0).is_none());
+    }
+
+    #[test]
+    fn valeur_plus_grosse_que_le_tampon() {
+        // Une grosse valeur ne doit pas arrêter la liste : celles d'après sont lues aussi. Clé d'essai, effacée à la fin.
+        use windows_sys::Win32::System::Registry::{RegCreateKeyW, RegDeleteTreeW, RegSetValueExW};
+        let chemin = format!(r"Software\BilanSantePC-essai-{}", std::process::id());
+        let large_chemin = large(&chemin);
+        let mut cle: HKEY = std::ptr::null_mut();
+        assert_eq!(unsafe { RegCreateKeyW(HKEY_CURRENT_USER, large_chemin.as_ptr(), &mut cle) }, ERROR_SUCCESS);
+        let grosse = vec![7u8; 200 * 1024];
+        for (nom, donnees) in [("a-grosse", grosse.as_slice()), ("b-petite", &[1u8, 2][..])] {
+            let nom = large(nom);
+            unsafe { RegSetValueExW(cle, nom.as_ptr(), 0, REG_BINARY, donnees.as_ptr(), donnees.len() as u32) };
+        }
+        unsafe { RegCloseKey(cle) };
+        let lues = Cle::ouvrir(HKEY_CURRENT_USER, &chemin, 0).unwrap().valeurs();
+        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, large_chemin.as_ptr()) };
+        assert_eq!(lues.len(), 2);
+        assert!(lues.contains(&("a-grosse".to_string(), Valeur::Octets(grosse))));
+        assert!(lues.contains(&("b-petite".to_string(), Valeur::Octets(vec![1, 2]))));
+    }
+
+    /// Compte des tâches qui en créent d'autres : chaque nombre > 0 crée deux tâches plus petites.
+    fn compter(arret: &(dyn Fn() -> bool + Sync), nb_fils: usize) -> Option<u64> {
+        let resultats = en_parallele(vec![12u32], nb_fils, false, || 0u64, |n, total, suivantes| {
+            *total += 1;
+            if n > 0 {
+                suivantes.extend([n - 1, n - 1]);
+            }
+        }, arret, None)?;
+        Some(resultats.iter().sum())
+    }
+
+    #[test]
+    fn travail_en_parallele_complet() {
+        for nb_fils in [1, 4] {
+            assert_eq!(compter(&|| false, nb_fils), Some(8191)); // 2^13 - 1 tâches, ni perdues ni comptées deux fois
+        }
+        assert_eq!(compter(&|| true, 4), None);
+    }
+
+    #[test]
+    fn panique_dans_le_travail_en_parallele() {
+        // Les autres fils s'arrêtent au lieu d'attendre sans fin, et la panique remonte à l'appelant.
+        let lance = std::panic::catch_unwind(|| {
+            en_parallele(vec![1, 2, 3, 4, 5, 6, 7, 8], 4, false, || (), |n, _, _| assert_ne!(n, 5), &|| false, None)
+        });
+        assert!(lance.is_err());
     }
 
     #[test]

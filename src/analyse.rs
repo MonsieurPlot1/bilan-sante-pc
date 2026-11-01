@@ -7,10 +7,6 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 use chrono::{Local, NaiveDateTime};
-use windows_sys::Win32::System::Threading::{
-    GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END,
-};
-
 use crate::config;
 use crate::historique::Entree;
 use crate::journal;
@@ -19,7 +15,7 @@ use crate::modules::score::{self, Bilan};
 use crate::modules::{
     alimentation, batterie, demarrage, disque, fichiers, jeux, pilotes, redemarrage, ressources, EtatBatterie, Modules,
 };
-use crate::systeme;
+use crate::systeme::{self, ArrierePlan};
 
 /// (clé, nom affiché), dans l'ordre d'affichage.
 pub const NOMS: [(&str, &str); 9] = [
@@ -94,24 +90,6 @@ pub fn modules_reels() -> Vec<(&'static str, Scan)> {
         ("pilotes", Box::new(|| Ok(Scanne::Pilotes(pilotes::scan())))),
         ("batterie", Box::new(|| Ok(Scanne::Batterie(batterie::scan())))),
     ]
-}
-
-/// Mode arrière-plan de Windows pour le thread courant : processeur, disque et mémoire en priorité basse, pour que
-/// l'analyse ne ralentisse pas ce que l'utilisateur fait à côté. Il se termine avec cet objet.
-pub struct ArrierePlan(bool);
-
-impl ArrierePlan {
-    pub fn commencer() -> Self {
-        ArrierePlan(unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN as i32) } != 0)
-    }
-}
-
-impl Drop for ArrierePlan {
-    fn drop(&mut self) {
-        if self.0 {
-            unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END as i32) };
-        }
-    }
 }
 
 pub fn analyser(progression: &mut dyn FnMut(usize, usize, &str)) -> Resultat {
@@ -512,7 +490,7 @@ pub fn rapport_html(resultat: &Resultat) -> String {
 mod tests {
     use std::time::Duration;
 
-    use windows_sys::Win32::System::Threading::GetThreadPriority;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
 
     use super::*;
     use crate::modules::demarrage::{Demarrage, Programme};

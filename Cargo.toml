@@ -22,6 +22,8 @@ sha2 = "0.10"
 base64 = "0.22"
 rfd = { version = "0.15", default-features = false }
 windows-link = "0.2"
+webview2-com = "0.38" # mêmes versions que wry : rien de plus à compiler
+windows-core = "0.61"
 
 [dependencies.windows-sys]
 version = "0.61"
@@ -67,3 +69,10 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+
+# La recherche des doublons passe son temps là-dedans : ils valent quelques Ko de plus.
+[profile.release.package.blake2]
+opt-level = 3
+
+[profile.release.package.sha2]
+opt-level = 3

@@ -11,7 +11,9 @@ window.Bilan = (() => {
     const toile = document.getElementById('jauge');
     if (!toile) return;
     const ratio = devicePixelRatio || 1, cote = 176, epaisseur = 15;
-    if (toile.width !== cote * ratio) { toile.width = toile.height = cote * ratio; }
+    const pixels = Math.round(cote * ratio);
+    if (toile.width !== pixels) { toile.width = toile.height = pixels; }
+    anneau.ratio = ratio;
     const c = toile.getContext('2d');
     c.setTransform(ratio, 0, 0, ratio, 0, 0);
     c.clearRect(0, 0, cote, cote);
@@ -104,10 +106,16 @@ window.Bilan = (() => {
   }, { passive: false });
 
   // --- Verre de la barre du haut : il apparaît en douceur sur les premiers pixels défilés ---
+  let verreActuel = -1;
   function suivreBarre() {
     const barre = document.querySelector('.barre');
     const zone = document.querySelector(`.onglet-${document.documentElement.dataset.onglet}`);
-    if (barre && zone) barre.style.setProperty('--verre', Math.min(1, zone.scrollTop / 16));
+    if (!barre || !zone) return;
+    const verre = Math.min(1, zone.scrollTop / 16);
+    if (verre === verreActuel) return; // plus bas dans la page, rien ne change : rien à recalculer à chaque image
+    verreActuel = verre;
+    barre.style.setProperty('--verre', verre);
+    barre.classList.toggle('en-verre', verre > 0); // page en haut : pas de flou à calculer
   }
   addEventListener('scroll', e => { if (e.target.classList && e.target.classList.contains('onglet')) suivreBarre(); }, true);
 
@@ -123,13 +131,22 @@ window.Bilan = (() => {
 
   // --- Textes coupés au milieu (« C:\Users\…\app.exe »), recalculés seulement quand la largeur change ---
   const mesure = document.createElement('canvas').getContext('2d');
-  function couper(e) {
-    const texte = e.dataset.coupe, largeur = e.clientWidth;
-    if (e._largeur === largeur && e._texte === texte) return;
+  function couperTout(elements) {
+    // Toutes les mesures d'abord, tous les textes ensuite : alterner les deux referait la mise en page à chaque ligne.
+    const aFaire = [];
+    elements.forEach(e => {
+      const largeur = e.clientWidth;
+      if (e._largeur === largeur && e._texte === e.dataset.coupe) return;
+      const style = getComputedStyle(e);
+      aFaire.push([e, largeur, `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`]);
+    });
+    aFaire.forEach(([e, largeur, police]) => couper(e, largeur, police));
+  }
+  function couper(e, largeur, police) {
+    const texte = e.dataset.coupe;
     e._largeur = largeur; e._texte = texte;
-    if (!largeur) return;
-    const style = getComputedStyle(e);
-    mesure.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    if (!largeur) { e.textContent = texte; return; } // pas encore de place : il sera recoupé quand il en aura
+    mesure.font = police;
     if (mesure.measureText(texte).width <= largeur) { e.textContent = texte; e.removeAttribute('data-complet'); return; }
     let bas = 0, haut = texte.length;
     const essai = n => texte.slice(0, Math.ceil(n / 2)) + '…' + texte.slice(texte.length - Math.floor(n / 2));
@@ -141,16 +158,14 @@ window.Bilan = (() => {
     e.dataset.complet = '1'; // coupé : le texte complet apparaît au survol
   }
   const taille = new ResizeObserver(entrees => {
-    entrees.forEach(entree => {
-      if (entree.target.dataset.coupe !== undefined) couper(entree.target);
-      else placerSegments();
-    });
+    const textes = entrees.map(entree => entree.target).filter(e => e.dataset.coupe !== undefined);
+    couperTout(textes);
+    if (textes.length < entrees.length) placerSegments();
   });
   function ranger() {
-    document.querySelectorAll('[data-coupe]').forEach(e => {
-      if (!e._suivi) { e._suivi = true; taille.observe(e); }
-      couper(e);
-    });
+    const textes = [...document.querySelectorAll('[data-coupe]')];
+    textes.forEach(e => { if (!e._suivi) { e._suivi = true; taille.observe(e); } });
+    couperTout(textes);
     document.querySelectorAll('.segmente').forEach(s => { if (!s._suivi) { s._suivi = true; taille.observe(s); } });
     placerSegments();
     const toile = document.getElementById('jauge');
@@ -206,6 +221,9 @@ window.Bilan = (() => {
     if (e.key === 'F5' || e.key === 'F3' || e.key === 'F7' || (e.key === 'F12')
         || (e.ctrlKey && ['r', 'p', 'f', 'g', 'j', 'u', 's', '+', '-', '=', '0'].includes(e.key.toLowerCase()))) e.preventDefault();
   });
+
+  // Fenêtre passée sur un écran d'une autre échelle (125 %, 100 %…) : l'anneau se redessine, sinon il devient flou.
+  addEventListener('resize', () => { if (devicePixelRatio !== anneau.ratio) dessiner(); });
 
   addEventListener('DOMContentLoaded', () => {
     bulle.element = document.createElement('div');

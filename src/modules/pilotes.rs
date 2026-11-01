@@ -259,9 +259,10 @@ fn powershell(script: &str, delai: Duration) -> Result<String, String> {
         .spawn()
         .map_err(|erreur| format!("powershell.exe : {erreur}"))?;
     let mut sortie = processus.stdout.take().ok_or("sortie de PowerShell indisponible")?;
-    let lecture = std::thread::spawn(move || {
+    let (envoi, lecture) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut octets = Vec::new();
-        sortie.read_to_end(&mut octets).map(|_| octets)
+        let _ = envoi.send(sortie.read_to_end(&mut octets).map(|_| octets));
     });
     let limite = Instant::now() + delai;
     let etat = loop {
@@ -275,7 +276,8 @@ fn powershell(script: &str, delai: Duration) -> Result<String, String> {
             None => std::thread::sleep(Duration::from_millis(50)),
         }
     };
-    let octets = lecture.join().map_err(|_| "lecture impossible")?.map_err(|erreur| erreur.to_string())?;
+    // Un programme lancé par PowerShell peut garder sa sortie ouverte : on n'attend pas sans fin.
+    let octets = lecture.recv_timeout(Duration::from_secs(5)).map_err(|_| "lecture impossible")?.map_err(|erreur| erreur.to_string())?;
     if !etat.success() {
         return Err(format!("PowerShell a échoué : {etat}"));
     }
@@ -562,13 +564,15 @@ pub fn constats(nvidia: Option<&Nvidia>, mises_a_jour: Option<&[MiseAJour]>, blo
     lignes
 }
 
-/// Résultat à partir de ce qui a été lu sur le PC, de Windows Update et de NVIDIA.
-fn assembler(installes: Vec<Pilote>, fabricant: String, bloques: bool, mises_a_jour: Option<Vec<MiseAJour>>,
-             outil: Option<Outil>, verifier: &(dyn Fn(&Pilote) -> Nvidia + Sync)) -> Pilotes {
-    let pilotes: Vec<Pilote> = installes.into_iter().filter(|p| du_pc(&p.fournisseur, &fabricant)).collect();
-    let carte = pilotes.iter().position(|p| p.categorie == "Carte graphique"
-                                            && p.fournisseur.to_lowercase().starts_with("nvidia"));
-    let nvidia = carte.map(|position| verifier(&pilotes[position]));
+/// La carte graphique NVIDIA parmi les pilotes du PC.
+fn position_carte_nvidia(pilotes: &[Pilote]) -> Option<usize> {
+    pilotes.iter().position(|p| p.categorie == "Carte graphique" && p.fournisseur.to_lowercase().starts_with("nvidia"))
+}
+
+/// Résultat à partir de ce qui a été lu sur le PC, de Windows Update et de NVIDIA. `pilotes` : ceux du PC (voir du_pc).
+fn assembler(pilotes: Vec<Pilote>, fabricant: String, bloques: bool, mises_a_jour: Option<Vec<MiseAJour>>,
+             outil: Option<Outil>, nvidia: Option<Nvidia>) -> Pilotes {
+    let carte = position_carte_nvidia(&pilotes);
     let anciens: Vec<Pilote> = pilotes
         .iter()
         .enumerate()
@@ -584,28 +588,18 @@ fn assembler(installes: Vec<Pilote>, fabricant: String, bloques: bool, mises_a_j
 
 /// Point d'entrée du module (hors score) : pilotes à mettre à jour, et ceux à vérifier chez le fabricant.
 pub fn scan() -> Pilotes {
-    // Windows Update (PowerShell, quelques secondes) et NVIDIA (réseau) en même temps.
-    let (windows, resultat) = std::thread::scope(|fils| {
+    let fabricant = fabricant_du_pc();
+    let pilotes: Vec<Pilote> = pilotes_installes(Local::now().date_naive()).into_iter()
+        .filter(|p| du_pc(&p.fournisseur, &fabricant))
+        .collect();
+    // Windows Update (PowerShell, quelques secondes) et NVIDIA (réseau) en même temps. Les numéros de la carte ne partent
+    // que si le PC en a une.
+    let ((mises_a_jour, outil), nvidia) = std::thread::scope(|fils| {
         let windows = fils.spawn(|| lire_recherche(powershell(SCRIPT_RECHERCHE, Duration::from_secs(60))));
-        let installes = pilotes_installes(Local::now().date_naive());
-        let nvidia = std::sync::Mutex::new(None);
-        let lancer = |carte: &Pilote| verifier_nvidia(carte, &ouvrir);
-        // La carte NVIDIA est cherchée ici : ses numéros partent seulement si le PC en a une.
-        let fabricant = fabricant_du_pc();
-        let filtres: Vec<&Pilote> = installes.iter().filter(|p| du_pc(&p.fournisseur, &fabricant)).collect();
-        if let Some(carte) = filtres.iter().find(|p| p.categorie == "Carte graphique"
-                                                     && p.fournisseur.to_lowercase().starts_with("nvidia")) {
-            *nvidia.lock().unwrap_or_else(|erreur| erreur.into_inner()) = Some(lancer(carte));
-        }
-        let windows = windows.join().unwrap_or((None, None));
-        (windows, (installes, fabricant, nvidia.into_inner().unwrap_or_else(|erreur| erreur.into_inner())))
+        let nvidia = position_carte_nvidia(&pilotes).map(|position| verifier_nvidia(&pilotes[position], &ouvrir));
+        (windows.join().unwrap_or((None, None)), nvidia)
     });
-    let (mises_a_jour, outil) = windows;
-    let (installes, fabricant, nvidia) = resultat;
-    assembler(installes, fabricant, pilotes_bloques(), mises_a_jour, outil, &|carte| {
-        nvidia.clone().unwrap_or_else(|| Nvidia { carte: carte.nom.clone(), installee: version_nvidia(&carte.version),
-                                                  derniere: None })
-    })
+    assembler(pilotes, fabricant, pilotes_bloques(), mises_a_jour, outil, nvidia)
 }
 
 #[cfg(test)]
@@ -795,13 +789,14 @@ pub mod tests {
     #[test]
     fn assemblage() {
         // Registre réel, Windows Update et NVIDIA remplacés.
-        let mut installes = pilotes_installes(Local::now().date_naive());
-        installes.push(carte());
+        let fabricant = fabricant_du_pc();
+        let mut pilotes: Vec<Pilote> = pilotes_installes(Local::now().date_naive()).into_iter()
+            .filter(|p| du_pc(&p.fournisseur, &fabricant)).collect();
+        pilotes.push(carte());
         let garmin = vec![MiseAJour { id: "x".into(), nom: "Garmin".into(), ..Default::default() }];
-        let lu = assembler(installes, fabricant_du_pc(), false, Some(garmin), None,
-                           &|carte| Nvidia { carte: carte.nom.clone(), ..nvidia_verifie(Some("621.01")) });
+        let lu = assembler(pilotes, fabricant, false, Some(garmin), None, Some(nvidia_verifie(Some("621.01"))));
         assert!(!lu.constats.is_empty());
-        assert_eq!(lu.a_installer, 1 + lu.nvidia.is_some() as usize); // Garmin, et NVIDIA si le PC en a une
+        assert_eq!(lu.a_installer, 2); // Garmin et NVIDIA
         assert!(lu.anciens.iter().all(|ancien| ancien.age.unwrap() > 730));
     }
 }

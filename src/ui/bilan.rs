@@ -18,6 +18,8 @@ use crate::ui::widgets::{BarreScore, CarteConseil, CarteMessage, Graphique, Icon
 use crate::ui::{Etat, Feuille, ONGLET_STOCKAGE, attendre, base_pilotes, en_fond, en_fond_avec, identifiant_fenetre,
                 lire_avancement_pilotes};
 
+const ESSAIS_PRESSE_PAPIERS: u32 = 5; // un autre programme peut le tenir ouvert un court instant
+
 const CF_UNICODETEXT: u32 = 13;
 
 /// L'état de la page, partagé avec la barre du haut.
@@ -48,8 +50,13 @@ impl EtatBilan {
 fn copier_texte(fenetre: isize, texte: &str) -> bool {
     let large = crate::systeme::large(texte);
     unsafe {
-        if OpenClipboard(fenetre as _) == 0 {
-            return false;
+        let mut essais = 1;
+        while OpenClipboard(fenetre as _) == 0 {
+            if essais == ESSAIS_PRESSE_PAPIERS {
+                return false;
+            }
+            essais += 1;
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
         EmptyClipboard();
         let memoire: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, large.len() * 2);
@@ -94,16 +101,17 @@ async fn lancer(mut etat: Etat) {
     afficher(etat, resultat);
 }
 
-fn afficher(mut etat: Etat, resultat: Resultat) {
+fn afficher(mut etat: Etat, mut resultat: Resultat) {
     let mut page = etat.bilan;
     let note = analyse::score_global(&resultat);
     let (niveau, _) = analyse::interpretation(note);
     let note_js = note.map_or("null".to_string(), |n| n.to_string());
     document::eval(&format!("Bilan.jauge({note_js}, '{niveau}', true)"));
-    match &resultat.historique {
+    // Sorti du résultat : la page garde seulement la série du graphique, pas tout l'historique.
+    match resultat.historique.take() {
         None => page.comparaison.set(vec![format!("L'historique n'a pas pu être lu ou enregistré. {}", analyse::aide())]),
         Some(entrees) => {
-            page.serie.set(historique::serie(entrees));
+            page.serie.set(historique::serie(&entrees));
             page.comparaison.set(if note.is_none() {
                 vec!["Analyse incomplète : elle n'est pas enregistrée dans l'historique.".to_string()]
             } else {
@@ -425,17 +433,19 @@ pub fn PageBilan() -> Element {
                 div { class: "actions",
                     button { class: "secondaire", disabled: resultat.is_none() || en_cours,
                         onclick: move |_| {
-                            if let Some(r) = etat.bilan.resultat.peek().as_ref()
-                                && copier_texte(identifiant_fenetre(), &analyse::rapport_texte(r))
-                            {
-                                // Confirmation sur le bouton lui-même, le temps d'un coup d'œil.
-                                let mut copie = etat.bilan.copie;
-                                copie.set(true);
-                                spawn_forever(async move {
-                                    attendre(1600).await;
-                                    copie.set(false);
-                                });
+                            let Some(rapport) = etat.bilan.resultat.peek().as_ref().map(analyse::rapport_texte) else { return };
+                            if !copier_texte(identifiant_fenetre(), &rapport) {
+                                journal::avertissement("ui.fenetre", "Presse-papiers indisponible");
+                                etat.annoncer("Le rapport n'a pas pu être copié : réessaie dans un instant.", "erreur", 4500);
+                                return;
                             }
+                            // Confirmation sur le bouton lui-même, le temps d'un coup d'œil.
+                            let mut copie = etat.bilan.copie;
+                            copie.set(true);
+                            spawn_forever(async move {
+                                attendre(1600).await;
+                                copie.set(false);
+                            });
                         },
                         if copie {
                             Icone { nom: "valide", taille: 14, classe: "pastille-valide" }

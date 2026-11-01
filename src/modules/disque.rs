@@ -4,7 +4,7 @@
 
 use std::ffi::c_void;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{CreateFileW, OPEN_EXISTING};
@@ -13,6 +13,7 @@ use windows_sys::Win32::System::IO::DeviceIoControl;
 use crate::systeme;
 
 const NB_GROS_DOSSIERS: usize = 10;
+const NB_FILS: usize = 4; // dossiers lus en même temps : l'analyse reste en priorité basse
 const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x2D1400;
 const PROPRIETE_PENALITE: i32 = 7; // StorageDeviceSeekPenaltyProperty : vraie pour un disque à plateaux (HDD)
 
@@ -107,13 +108,17 @@ pub fn lister_disques() -> Vec<InfoDisque> {
         .collect()
 }
 
+/// Combien de dossiers lire en même temps sur ce disque : un seul sur un disque dur à plateaux, où plusieurs lectures
+/// à la fois feraient sauter la tête de lecture et prendraient plus de temps.
+pub fn fils_pour(chemin: &str) -> usize {
+    let lecteur = chemin.get(..2).filter(|debut| debut.ends_with(':'));
+    if lecteur.and_then(disque_dur) == Some(true) { 1 } else { NB_FILS }
+}
+
 /// Taille totale d'un dossier en octets, en ignorant les éléments inaccessibles.
 pub fn taille_dossier(dossier: &str) -> i64 {
-    let mut total = 0;
-    let mut a_visiter = vec![dossier.into()];
-    while let Some(courant) = a_visiter.pop() {
-        let courant: std::path::PathBuf = courant;
-        let Ok(entrees) = fs::read_dir(&courant) else { continue }; // dossier protégé : on passe
+    let totaux = systeme::en_parallele(vec![PathBuf::from(dossier)], fils_pour(dossier), true, || 0i64, |courant, total, suivants| {
+        let Ok(entrees) = fs::read_dir(&courant) else { return }; // dossier protégé : on passe
         for entree in entrees.flatten() {
             let Ok(genre) = entree.file_type() else { continue };
             // Jonctions et liens ignorés : ils pointent ailleurs (voire sur eux-mêmes).
@@ -121,13 +126,13 @@ pub fn taille_dossier(dossier: &str) -> i64 {
                 continue;
             }
             if genre.is_dir() {
-                a_visiter.push(entree.path());
+                suivants.push(entree.path());
             } else if let Ok(infos) = entree.metadata() {
-                total += infos.len() as i64;
+                *total += infos.len() as i64;
             }
         }
-    }
-    total
+    }, &|| false, None);
+    totaux.map_or(0, |totaux| totaux.iter().sum())
 }
 
 /// Les `nombre` plus gros dossiers de premier niveau de `racine`, du plus gros au plus petit.

@@ -12,7 +12,6 @@ use chrono::{Local, NaiveDateTime};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 
-use crate::analyse::ArrierePlan;
 use crate::config;
 use crate::journal;
 use crate::modules::connexion::chiffres_groupes;
@@ -20,7 +19,7 @@ use crate::modules::disque::{self, taille_lisible};
 use crate::modules::doublons::{self, Doublons, Groupe};
 use crate::modules::stockage::{self, Categorie, Element as ElementDisque, Lieux, Stockage};
 use crate::modules::fichiers;
-use crate::systeme::{self, dossier_parent};
+use crate::systeme::{self, ArrierePlan, Espace, dossier_parent};
 use crate::ui::widgets::{BarreScore, Icone, Pastille, PiedDePage, Progression, TexteCoupe, Tuile};
 use crate::ui::{Etat, Feuille, en_fond, en_fond_avec, identifiant_fenetre};
 
@@ -93,6 +92,8 @@ struct Page {
     resultat: Signal<Option<(Stockage, NaiveDateTime)>>,
     doublons: Signal<Option<Doublons>>,
     racine: Signal<String>,
+    /// Espace du disque choisi, lu hors de l'interface : un disque USB endormi met plusieurs secondes à répondre.
+    espace: Signal<Option<Espace>>,
     /// Message sous la barre du disque, et s'il dit une erreur.
     info: Signal<Option<(String, bool)>>,
     progression: Signal<Option<f64>>,
@@ -124,7 +125,7 @@ fn lancer(mut page: Page) {
         return;
     }
     let racine = page.racine.peek().clone();
-    let utilise = systeme::espace_disque(&racine).map_or(0, |espace| espace.utilise); // inconnu : la barre reste au début, le texte avance
+    let utilise = page.espace.peek().map_or(0, |espace| espace.utilise); // inconnu : la barre reste au début, le texte avance
     let drapeau = Arc::new(AtomicBool::new(false));
     page.arret.set(Some(drapeau.clone()));
     page.occuper(true);
@@ -307,8 +308,9 @@ async fn supprimer(mut page: Page, chemin: String, dossier: bool) {
         return;
     }
     let racine = page.resultat.peek().as_ref().map(|(r, _)| r.racine.clone()).unwrap_or_default();
-    match systeme::espace_disque(&racine) {
+    match en_fond(move || systeme::espace_disque(&racine).map_err(|erreur| erreur.to_string())).await.unwrap_or_else(|| Err("lecture interrompue".to_string())) {
         Ok(usage) => {
+            page.espace.set(Some(usage));
             if let Some((resultat, _)) = page.resultat.write().as_mut() {
                 stockage::retirer(resultat, &chemin, dossier, &enleve, usage);
             }
@@ -476,12 +478,20 @@ fn LigneDoublon(groupe: Groupe) -> Element {
 #[component]
 pub fn PageStockage() -> Element {
     let etat = use_context::<Etat>();
-    let disques = use_signal(disque::lister_disques);
+    let mut disques = use_signal(Vec::new);
+    use_hook(move || {
+        spawn(async move {
+            if let Some(lus) = en_fond(disque::lister_disques).await {
+                disques.set(lus);
+            }
+        });
+    });
     let page = use_context_provider(|| Page {
         lieux: Signal::new(Lieux::reels()),
         resultat: Signal::new(None),
         doublons: Signal::new(None),
         racine: Signal::new(stockage::disque_systeme()),
+        espace: Signal::new(None),
         info: Signal::new(None),
         progression: Signal::new(None),
         arret: Signal::new(None),
@@ -493,6 +503,23 @@ pub fn PageStockage() -> Element {
         etat,
     });
     let mut racine = page.racine;
+    let mut espace_lu = page.espace;
+    // À l'ouverture et à chaque changement de disque : son remplissage, lu tout de suite mais hors de l'interface.
+    use_effect(move || {
+        let disque_choisi = racine();
+        spawn(async move {
+            let cible = disque_choisi.clone();
+            let lu = en_fond(move || systeme::espace_disque(&cible).map_err(|erreur| erreur.to_string())).await;
+            if *racine.peek() != disque_choisi {
+                return; // un autre disque a été choisi entre-temps : sa lecture à lui décide
+            }
+            match lu {
+                Some(Ok(espace)) => espace_lu.set(Some(espace)),
+                Some(Err(erreur)) => journal::erreur("ui.stockage", &format!("Disque {disque_choisi} illisible : {erreur}")),
+                None => {}
+            }
+        });
+    });
     let mut lu_resultat = page.resultat;
     let mut lu_doublons = page.doublons;
     let mut info = page.info;
@@ -506,8 +533,8 @@ pub fn PageStockage() -> Element {
 
     // En-tête : espace utilisé du disque, avec un mot et une couleur selon son remplissage.
     let espace = match &resultat {
-        Some((r, _)) => Some(systeme::Espace { total: r.total, utilise: r.utilise, libre: r.libre }),
-        None => systeme::espace_disque(&racine_actuelle).ok(),
+        Some((r, _)) => Some(Espace { total: r.total, utilise: r.utilise, libre: r.libre }),
+        None => *page.espace.read(),
     };
     let (utilise, total, libre) = espace.map_or((0, 0, 0), |e| (e.utilise, e.total, e.libre));
     let pourcentage = if total != 0 { 100.0 * utilise as f64 / total as f64 } else { 0.0 };
@@ -552,13 +579,18 @@ pub fn PageStockage() -> Element {
             div { class: "colonne",
                 div { class: "verre r-26 heros-page",
                     div { class: "haut",
-                        Pastille { texte: mot_remplissage(niveau), niveau }
+                        if espace.is_some() {
+                            Pastille { texte: mot_remplissage(niveau), niveau }
+                        } else {
+                            Pastille { texte: "Lecture du disque…", niveau: "gris" }
+                        }
                         if disques_lus.len() >= 2 {
                             div { class: "segmente", role: "tablist", "aria-label": "Disque à analyser",
                                 for d in disques_lus.iter().cloned() {
                                     button { key: "{d.disque}", disabled: occupe,
                                         class: if systeme::normcase(&d.disque) == systeme::normcase(&racine_actuelle) { "segment actif" } else { "segment" },
                                         onclick: move |_| {
+                                            espace_lu.set(None);
                                             racine.set(d.disque.clone());
                                             lu_resultat.set(None);
                                             lu_doublons.set(None);
@@ -571,8 +603,12 @@ pub fn PageStockage() -> Element {
                         }
                     }
                     div { class: "chiffres",
-                        span { class: "t-grand", "{taille_lisible(utilise)} utilisés" }
-                        span { class: "secondaire", "sur {taille_lisible(total)} · {taille_lisible(libre)} libres · {pourcentage:.0} % utilisés" }
+                        if espace.is_some() {
+                            span { class: "t-grand", "{taille_lisible(utilise)} utilisés" }
+                            span { class: "secondaire", "sur {taille_lisible(total)} · {taille_lisible(libre)} libres · {pourcentage:.0} % utilisés" }
+                        } else {
+                            span { class: "t-grand", "–" }
+                        }
                     }
                     // Une liste d'un seul élément : sa clé change à chaque analyse, et la barre se dévoile de nouveau.
                     for numero in [numero_animation] {

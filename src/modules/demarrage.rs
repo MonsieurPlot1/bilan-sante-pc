@@ -91,8 +91,8 @@ fn chaine(donnees: &[u8], debut: usize, unicode: bool) -> String {
     let reste = donnees.get(debut..).unwrap_or(&[]);
     if unicode {
         let lettres: Vec<u16> = reste
-            .chunks_exact(2)
-            .map(|m| u16::from_le_bytes([m[0], m[1]]))
+            .as_chunks::<2>().0.iter()
+            .map(|m| u16::from_le_bytes(*m))
             .take_while(|&lettre| lettre != 0)
             .collect();
         String::from_utf16_lossy(&lettres)
@@ -218,10 +218,10 @@ fn programmes_du_dossier(dossier: &Path, source: &str, coupes: &HashSet<String>,
         let raccourci = fichier.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("lnk"));
         if raccourci {
             // Raccourci illisible (accès refusé) : on montre le raccourci lui-même.
-            if let Some(cible) = lire(&fichier).ok().and_then(|donnees| cible_raccourci(&donnees)) {
-                if !cible.is_empty() {
-                    chemin = cible;
-                }
+            if let Some(cible) = lire(&fichier).ok().and_then(|donnees| cible_raccourci(&donnees))
+                && !cible.is_empty()
+            {
+                chemin = cible;
             }
         }
         programmes.push(Programme {

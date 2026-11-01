@@ -10,18 +10,26 @@ pub mod widgets;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 
 use dioxus::desktop::tao::dpi::LogicalSize;
 use dioxus::desktop::tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows, WindowExtWindows};
 use dioxus::desktop::tao::window::Icon;
-use dioxus::desktop::{Config, WindowBuilder};
+use dioxus::desktop::tao::event::{Event, WindowEvent};
+use dioxus::desktop::wry::WebViewExtWindows;
+use dioxus::desktop::{Config, WindowBuilder, use_wry_event_handler};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, ICoreWebView2_19,
+};
+use windows_core::Interface;
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
-use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW, SPI_GETWORKAREA, SystemParametersInfoW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};
 
 use crate::config;
 use crate::journal;
@@ -36,6 +44,7 @@ const LOGO: &str = include_str!("../../assets/icon.svg");
 
 const ICONE_DU_EXE: u16 = 1; // numéro de l'icône dans le .exe (build.rs) : aussi celle de la fenêtre
 const DELAI_RECHERCHE: u64 = 3000; // millisecondes après l'ouverture : la recherche de mise à jour ne freine pas le démarrage
+const DELAI_OUVERTURE: Duration = Duration::from_secs(60); // large : un vieux PC qui démarre peut être très lent
 const ONGLETS: [&str; 3] = ["Bilan de santé", "Stockage", "Connexion"];
 pub const ONGLET_STOCKAGE: usize = 1;
 pub const ONGLET_CONNEXION: usize = 2;
@@ -131,6 +140,16 @@ fn epurer_barre_titre(fenetre: isize) {
     let sans = WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON;
     let options = OptionsTheme { drapeaux: sans, masque: sans };
     unsafe { SetWindowThemeAttribute(fenetre as HWND, WTA_NONCLIENT, &options, size_of::<OptionsTheme>() as u32) };
+}
+
+/// Fenêtre réduite : le moteur d'affichage libère ce qu'il peut, puisque rien n'est à l'écran. Sans effet sur l'affichage
+/// (il reprend sa mémoire au retour de la fenêtre).
+fn liberer_memoire(reduite: bool) {
+    let niveau = if reduite { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
+    // Absent d'un vieux WebView2 : tant pis, rien d'autre ne change.
+    if let Ok(moteur) = dioxus::desktop::window().webview.webview().cast::<ICoreWebView2_19>() {
+        let _ = unsafe { moteur.SetMemoryUsageTargetLevel(niveau) };
+    }
 }
 
 // --- Travail hors de l'interface ---
@@ -350,15 +369,35 @@ fn webview_present() -> bool {
             .and_then(|cle| cle.texte("pv")).is_some_and(|version| !version.is_empty() && version != "0.0.0.0"))
 }
 
+/// Devient vrai au premier affichage de la page.
+static PAGE_OUVERTE: AtomicBool = AtomicBool::new(false);
+
+/// Si WebView2 n'arrive pas à démarrer, il peut rester muet : ni erreur ni fenêtre, et l'application tournerait sans qu'on
+/// la voie. Passé le délai, on le dit et on arrête (l'installateur et le prochain lancement n'attendent pas un fantôme).
+fn surveiller_ouverture() {
+    std::thread::spawn(|| {
+        std::thread::sleep(DELAI_OUVERTURE);
+        if PAGE_OUVERTE.load(Ordering::Relaxed) {
+            return;
+        }
+        journal::critique("ui.fenetre", "La page ne s'est pas ouverte : WebView2 ne répond pas");
+        journal::message_erreur("Bilan santé PC n'arrive pas à ouvrir sa fenêtre : « Microsoft Edge WebView2 » ne répond pas.\n\n\
+                                 Redémarre le PC puis relance l'application. Si ça continue, réinstalle WebView2 depuis le site de Microsoft.");
+        if !PAGE_OUVERTE.load(Ordering::Relaxed) {
+            std::process::exit(1);
+        }
+    });
+}
+
 pub fn lancer_interface() {
+    journal::prevenir_des_plantages();
     if !webview_present() {
         journal::erreur("ui.fenetre", "WebView2 introuvable");
-        let texte = systeme::large("Bilan santé PC a besoin de « Microsoft Edge WebView2 », présent d'origine sur Windows 11.\n\n\
-                                    Installe-le depuis le site de Microsoft, puis relance l'application.");
-        let titre = systeme::large("Bilan santé PC");
-        unsafe { MessageBoxW(std::ptr::null_mut(), texte.as_ptr(), titre.as_ptr(), MB_OK | MB_ICONERROR) };
+        journal::message_erreur("Bilan santé PC a besoin de « Microsoft Edge WebView2 », présent d'origine sur Windows 11.\n\n\
+                                 Installe-le depuis le site de Microsoft, puis relance l'application.");
         return;
     }
+    surveiller_ouverture();
     let clair = mode_choisi().unwrap_or_else(windows_en_clair);
     let (largeur, hauteur) = taille_initiale();
     let fond = couleurs_cadre(clair).0;
@@ -381,6 +420,7 @@ pub fn lancer_interface() {
 
 #[component]
 fn App() -> Element {
+    use_hook(|| PAGE_OUVERTE.store(true, Ordering::Relaxed));
     let clair_depart = use_hook(|| mode_choisi().unwrap_or_else(windows_en_clair));
     let etat = use_context_provider(|| Etat {
         onglet: Signal::new(0),
@@ -425,6 +465,16 @@ fn App() -> Element {
             attendre(DELAI_RECHERCHE).await;
             verifier_mise_a_jour(etat).await;
         });
+    });
+    let mut reduite = use_signal(|| false);
+    use_wry_event_handler(move |evenement, _| {
+        if let Event::WindowEvent { event: WindowEvent::Resized(_), .. } = evenement {
+            let maintenant = dioxus::desktop::window().window.is_minimized();
+            if maintenant != *reduite.peek() {
+                reduite.set(maintenant);
+                liberer_memoire(maintenant);
+            }
+        }
     });
     rsx! {
         div { class: "fenetre",
@@ -496,9 +546,15 @@ fn changer_mode(mut etat: Etat) {
     document::eval(&format!("Bilan.mode({clair})"));
     let fenetre = identifiant_fenetre();
     let (anciennes, nouvelles) = (couleurs_cadre(!clair), couleurs_cadre(clair));
+    // Deux clics rapides : seul le dernier changement continue, sinon les deux mélanges se disputeraient la barre de titre.
+    static DERNIER: AtomicU64 = AtomicU64::new(0);
+    let numero = DERNIER.fetch_add(1, Ordering::Relaxed) + 1;
     spawn_forever(async move {
         const ETAPES: u32 = 12;
         for etape in 1..=ETAPES {
+            if DERNIER.load(Ordering::Relaxed) != numero {
+                return;
+            }
             let progres = etape as f64 / ETAPES as f64;
             colorer_barre_titre(fenetre, (melange(nouvelles.0, anciennes.0, progres), melange(nouvelles.1, anciennes.1, progres),
                                           melange(nouvelles.2, anciennes.2, progres)));
@@ -543,8 +599,8 @@ fn FeuilleOuverte() -> Element {
         div { class: "voile",
             div { class: "feuille", role: "alertdialog", "aria-label": "{feuille.titre}", tabindex: "-1",
                 onkeydown: move |evenement: KeyboardEvent| {
-                    if evenement.key() == Key::Escape {
-                        if peut_annuler { repondre(&f3, false); }
+                    if evenement.key() == Key::Escape && peut_annuler {
+                        repondre(&f3, false);
                     }
                 },
                 div { class: "entete",

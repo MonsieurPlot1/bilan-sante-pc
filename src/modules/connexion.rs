@@ -410,6 +410,7 @@ pub trait Banc {
 /// `progression(etape, avance, valeur)` : étape « ping », « descendant » ou « montant », part faite (0 à 1) et
 /// valeur du moment (ms ou Mbit/s, None tant qu'elle n'est pas connue). Ok(None) si `arret()` devient vrai.
 /// Sans réseau ou sans réponse du serveur : Err, avec l'explication.
+#[allow(clippy::result_large_err)] // l'erreur garde la liaison pour l'afficher ; elle ne sert qu'une fois par test
 pub fn scan_avec(banc: &dyn Banc, progression: &mut dyn FnMut(&str, f64, Option<f64>), arret: &dyn Fn() -> bool)
                  -> Result<Option<Test>, Impossible> {
     let debut = Instant::now();
@@ -418,7 +419,8 @@ pub fn scan_avec(banc: &dyn Banc, progression: &mut dyn FnMut(&str, f64, Option<
         return Err(Impossible { liaison: lien, erreur: "Ton PC n'est relié à aucun réseau : active le Wi-Fi ou branche un \
                                                          câble, puis relance le test.".to_string() });
     }
-    let mesures = (|| -> Result<Option<(f64, f64, f64, f64, f64)>, Panne> {
+    type Mesures = (f64, f64, f64, f64, f64); // ping, gigue, descendant, montant, trafic d'avant
+    let mesures = (|| -> Result<Option<Mesures>, Panne> {
         let avant = banc.trafic(&lien); // pendant les pings, la connexion est presque au repos
         let Some(durees) = banc.pings(&mut |avance, ping| progression("ping", avance, ping), arret)? else { return Ok(None) };
         let deja = debit_entre(avant, banc.trafic(&lien));
@@ -615,7 +617,7 @@ pub fn chiffres_groupes(nombre: i64) -> String {
     let texte = nombre.abs().to_string();
     let mut sortie = String::new();
     for (position, chiffre) in texte.chars().enumerate() {
-        if position > 0 && (texte.len() - position) % 3 == 0 {
+        if position > 0 && (texte.len() - position).is_multiple_of(3) {
             sortie.push('\u{202f}');
         }
         sortie.push(chiffre);
@@ -909,6 +911,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::result_large_err)]
     fn lancer(banc: &FauxBanc) -> Result<Option<Test>, Impossible> {
         scan_avec(banc, &mut |_, _, _| {}, &|| false)
     }
