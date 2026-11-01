@@ -1,5 +1,13 @@
 # Journal des versions
 
+## v0.6.0 - 2026-11-01
+
+- L'application a été entièrement réécrite en Rust : mêmes pages, mêmes analyses, mêmes conseils. Ton historique et
+  tes réglages sont gardés.
+- Bien plus légère à installer : l'installateur passe de 34 Mo à moins de 4 Mo.
+- L'affichage passe maintenant par WebView2, présent d'origine sur Windows 11. L'application utilise donc plus de
+  mémoire qu'avant : environ 290 Mo au repos, contre 50 Mo.
+
 ## v0.5.6 - 2026-10-26
 
 - Conseils plus justes : le disque n'est dit « presque plein » qu'à partir de 90 %, et le conseil renvoie à
