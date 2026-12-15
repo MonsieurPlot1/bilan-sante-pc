@@ -25,7 +25,7 @@ const BATTERIE_SYSTEME: u32 = 0x8000_0000; // BATTERY_SYSTEM_BATTERY : exclut le
 const CAPACITE_RELATIVE: u32 = 0x4000_0000; // BATTERY_CAPACITY_RELATIVE : valeurs sans unité, inutilisables
 const CAPACITE_INCONNUE: u32 = 0xFFFF_FFFF;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Batterie {
     pub constats: Vec<String>,
     pub niveau: f64,

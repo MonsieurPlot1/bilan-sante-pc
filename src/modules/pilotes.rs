@@ -74,7 +74,7 @@ const NVIDIA_WINDOWS_11: u32 = 135; // osID : Windows 64 bits
 const NVIDIA_WINDOWS_10: u32 = 57;
 #[cfg(not(test))]
 const DELAI: u64 = 10; // secondes sans réponse avant d'abandonner
-const MOIS: [&str; 12] = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
+pub const MOIS: [&str; 12] = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
                           "novembre", "décembre"];
 
 /// Une seule commande PowerShell : les pilotes trouvés par la dernière recherche de Windows Update (sans réseau), et
@@ -93,7 +93,7 @@ try { $resultat.applis = @(Get-StartApps | ForEach-Object { @{ nom = $_.Name; id
 ConvertTo-Json $resultat -Depth 4 -Compress
 "#;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pilote {
     pub nom: String,
     pub categorie: String,
@@ -103,7 +103,7 @@ pub struct Pilote {
     pub age: Option<i64>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MiseAJour {
     pub id: String,
     pub nom: String,
@@ -113,13 +113,13 @@ pub struct MiseAJour {
     pub date: Option<NaiveDate>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Outil {
     pub nom: String,
     pub cible: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Derniere {
     pub version: String,
     pub date: Option<NaiveDate>,
@@ -127,14 +127,14 @@ pub struct Derniere {
     pub taille: i64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Nvidia {
     pub carte: String,
     pub installee: Option<String>,
     pub derniere: Option<Derniere>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pilotes {
     pub constats: Vec<String>,
     pub pilotes: Vec<Pilote>,

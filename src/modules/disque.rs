@@ -17,7 +17,7 @@ const NB_FILS: usize = 4; // dossiers lus en même temps : l'analyse reste en pr
 const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x2D1400;
 const PROPRIETE_PENALITE: i32 = 7; // StorageDeviceSeekPenaltyProperty : vraie pour un disque à plateaux (HDD)
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct InfoDisque {
     pub disque: String,
     pub total: i64,
@@ -26,13 +26,13 @@ pub struct InfoDisque {
     pub pourcentage: f64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GrosDossier {
     pub chemin: String,
     pub taille: i64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Disque {
     pub constats: Vec<String>,
     pub disques: Vec<InfoDisque>,

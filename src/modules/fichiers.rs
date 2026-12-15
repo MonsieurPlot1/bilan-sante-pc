@@ -2,8 +2,9 @@
 //! et de l'ancienne version de Windows (Windows.old).
 //!
 //! Le scan est en lecture seule. Seules exceptions de toute l'application, uniquement sur clic :
-//! `vider_corbeille`, lancée par le bouton « Vider la Corbeille » après la confirmation de Windows, et
-//! `supprimer`, lancée par un bouton « Supprimer » de l'onglet Stockage après confirmation.
+//! `vider_corbeille`, lancée par le bouton « Vider la Corbeille » après la confirmation de Windows,
+//! `supprimer`, lancée par un bouton « Supprimer » de l'onglet Stockage après confirmation, et
+//! `vider_corbeille_sans_question`, lancée par « Faire de la place » (module menage) après sa confirmation.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -24,7 +25,7 @@ const CACHES_NAVIGATEURS: [(&str, &[(&str, &str)]); 3] = [
     ("Firefox", &[(r"Mozilla\Firefox\Profiles", "cache2")]),
 ];
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Fichiers {
     pub constats: Vec<String>,
     pub corbeille: i64,
@@ -78,10 +79,35 @@ pub fn supprimer(chemin: &str, fenetre: isize) -> Result<(), String> {
     Ok(())
 }
 
+/// Vide la Corbeille de tous les disques sans rien demander ni montrer : ni confirmation, ni progression, ni son.
+///
+/// Pour « Faire de la place » (module menage), dont la confirmation a déjà listé la Corbeille. L'appelant
+/// constate ce qui est parti en remesurant la Corbeille.
+#[cfg(not(test))]
+pub fn vider_corbeille_sans_question() {
+    use windows_sys::Win32::UI::Shell::{SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND};
+    let drapeaux = SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND;
+    unsafe { SHEmptyRecycleBinW(std::ptr::null_mut(), std::ptr::null(), drapeaux) };
+}
+
+/// Aucun test ne vide la vraie Corbeille.
+#[cfg(test)]
+pub fn vider_corbeille_sans_question() {
+    panic!("un test a tenté de vider la vraie Corbeille")
+}
+
 /// Dossiers « parent\*\nom » qui existent, un par profil de navigateur.
 fn dossiers_profil(parent: &Path, nom: &str) -> Vec<PathBuf> {
     let Ok(entrees) = fs::read_dir(parent) else { return Vec::new() };
     entrees.flatten().map(|profil| profil.path().join(nom)).filter(|dossier| dossier.is_dir()).collect()
+}
+
+/// Les dossiers de cache des navigateurs présents, un par profil : ce que « Faire de la place » (module menage) vide.
+pub fn dossiers_caches_navigateurs(local: &Path) -> Vec<PathBuf> {
+    CACHES_NAVIGATEURS.iter()
+        .flat_map(|(_, motifs)| motifs.iter())
+        .flat_map(|(parent, nom)| dossiers_profil(&local.join(parent), nom))
+        .collect()
 }
 
 /// Taille du cache de chaque navigateur présent (tous profils confondus), en octets.

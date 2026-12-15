@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use chrono::Local;
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL};
@@ -9,6 +10,7 @@ use windows_sys::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, O
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 
 use crate::analyse::{self, Resultat};
+use crate::dernier_bilan;
 use crate::historique::{self, Entree};
 use crate::journal;
 use crate::modules::disque::taille_lisible;
@@ -19,6 +21,7 @@ use crate::ui::{Etat, Feuille, ONGLET_STOCKAGE, attendre, base_pilotes, en_fond,
                 lire_avancement_pilotes};
 
 const ESSAIS_PRESSE_PAPIERS: u32 = 5; // un autre programme peut le tenir ouvert un court instant
+const DELAI_ANALYSE_AUTO: u64 = 1000; // millisecondes après l'ouverture : la fenêtre se dessine d'abord
 
 const CF_UNICODETEXT: u32 = 13;
 
@@ -28,20 +31,28 @@ pub struct EtatBilan {
     pub resultat: Signal<Option<Resultat>>,
     pub avance: Signal<(usize, usize, String)>, // parties finies, total, nom d'une partie encore en cours
     pub comparaison: Signal<Vec<String>>,
+    pub prevision: Signal<Option<String>>, // « le disque de Windows sera plein vers le… », s'il y a de quoi le dire
     pub serie: Signal<Vec<Entree>>,
     pub etat_pilotes: Signal<Option<String>>, // texte du bouton pendant l'installation
     pub numero: Signal<u64>,                  // change à chaque nouvelle analyse : les conseils réapparaissent en fondu
     pub copie: Signal<bool>,
+    pub relu: Signal<bool>, // vrai tant que la page montre le bilan d'une ouverture précédente
 }
 
 impl EtatBilan {
     pub fn nouveau() -> Self {
-        // Au lancement : le graphique des analyses précédentes, s'il y en a.
-        let entrees = historique::charger(&journal::dossier_par_defaut());
-        let message = if entrees.is_empty() { "Aucune analyse enregistrée pour l'instant." }
-                      else { "Lance une analyse pour voir ce qui a changé depuis la dernière fois." };
-        EtatBilan { resultat: Signal::new(None), avance: Signal::new((0, 0, String::new())),
-                    comparaison: Signal::new(vec![message.to_string()]), serie: Signal::new(historique::serie(&entrees)),
+        // Au lancement : le dernier bilan, s'il se relit, et le graphique des analyses précédentes, s'il y en a.
+        let dossier = journal::dossier_par_defaut();
+        let entrees = historique::charger(&dossier);
+        let dernier = dernier_bilan::charger(&dossier);
+        let comparaison = dernier_bilan::comparaison(dernier.as_ref(), &entrees);
+        let prevision = dernier.as_ref().and_then(|r| historique::prevision(r, &entrees, Local::now().naive_local()));
+        if let Some(resultat) = &dernier {
+            journal::info("ui.fenetre", &format!("Dernier bilan réaffiché : celui du {}", resultat.date.format("%d/%m/%Y à %H:%M")));
+        }
+        EtatBilan { relu: Signal::new(dernier.is_some()), resultat: Signal::new(dernier),
+                    avance: Signal::new((0, 0, String::new())), comparaison: Signal::new(comparaison),
+                    prevision: Signal::new(prevision), serie: Signal::new(historique::serie(&entrees)),
                     etat_pilotes: Signal::new(None), numero: Signal::new(0), copie: Signal::new(false) }
     }
 }
@@ -85,8 +96,10 @@ async fn lancer(mut etat: Etat) {
     let resultat = en_fond_avec(
         |avance: &mut dyn FnMut((usize, usize, String))| {
             let mut resultat = analyse::analyser(&mut |finies, total, nom| avance((finies, total, nom.to_string())));
-            // L'historique est un plus : s'il échoue, l'analyse s'affiche quand même.
-            let entrees = historique::enregistrer(&resultat, &journal::dossier_par_defaut());
+            // L'historique est un plus : s'il échoue, l'analyse s'affiche quand même. Le dernier bilan aussi.
+            let dossier = journal::dossier_par_defaut();
+            let entrees = historique::enregistrer(&resultat, &dossier);
+            dernier_bilan::enregistrer(&resultat, &dossier);
             resultat.comparaison = historique::comparer(&entrees, &analyse::NOMS);
             resultat.historique = Some(entrees);
             resultat
@@ -101,17 +114,41 @@ async fn lancer(mut etat: Etat) {
     afficher(etat, resultat);
 }
 
+/// À l'ouverture : si le dernier bilan a vieilli, l'analyse complète repart toute seule, une fois la fenêtre dessinée
+/// (l'ancien bilan reste affiché en attendant). Sans dernier bilan, rien ne part : c'est l'utilisateur qui clique.
+async fn relancer_si_perime(etat: Etat) {
+    let Some(date) = etat.bilan.resultat.peek().as_ref().map(|resultat| resultat.date) else { return };
+    if !dernier_bilan::a_relancer(date, Local::now().naive_local()) {
+        return;
+    }
+    attendre(DELAI_ANALYSE_AUTO).await;
+    if *etat.bilan_en_cours.peek() {
+        return; // déjà lancée d'un clic
+    }
+    journal::info("ui.fenetre", "Dernier bilan trop ancien : l'analyse repart toute seule");
+    lancer(etat).await;
+}
+
+/// Demande à la page de dessiner l'anneau du score (appli.js).
+fn dessiner_jauge(note: Option<i64>, animer: bool) {
+    let (niveau, _) = analyse::interpretation(note);
+    let note_js = note.map_or("null".to_string(), |n| n.to_string());
+    document::eval(&format!("Bilan.jauge({note_js}, '{niveau}', {animer})"));
+}
+
 fn afficher(mut etat: Etat, mut resultat: Resultat) {
     let mut page = etat.bilan;
     let note = analyse::score_global(&resultat);
-    let (niveau, _) = analyse::interpretation(note);
-    let note_js = note.map_or("null".to_string(), |n| n.to_string());
-    document::eval(&format!("Bilan.jauge({note_js}, '{niveau}', true)"));
+    dessiner_jauge(note, true);
     // Sorti du résultat : la page garde seulement la série du graphique, pas tout l'historique.
     match resultat.historique.take() {
-        None => page.comparaison.set(vec![format!("L'historique n'a pas pu être lu ou enregistré. {}", analyse::aide())]),
+        None => {
+            page.comparaison.set(vec![format!("L'historique n'a pas pu être lu ou enregistré. {}", analyse::aide())]);
+            page.prevision.set(None);
+        }
         Some(entrees) => {
             page.serie.set(historique::serie(&entrees));
+            page.prevision.set(historique::prevision(&resultat, &entrees, Local::now().naive_local()));
             page.comparaison.set(if note.is_none() {
                 vec!["Analyse incomplète : elle n'est pas enregistrée dans l'historique.".to_string()]
             } else {
@@ -120,6 +157,7 @@ fn afficher(mut etat: Etat, mut resultat: Resultat) {
         }
     }
     page.numero += 1;
+    page.relu.set(false);
     page.resultat.set(Some(resultat));
     etat.bilan_en_cours.set(false);
 }
@@ -304,11 +342,14 @@ fn fin_pilotes(mut etat: Etat) {
     page.etat_pilotes.set(None);
 }
 
-/// Bouton d'un conseil : ouvre la page, le dossier ou l'outil. Seule exception, le conseil des pilotes : son bouton lance
-/// leur mise à jour, après confirmation.
+/// Bouton d'un conseil : ouvre la page, le dossier ou l'outil. Deux exceptions : le conseil des pilotes, dont le bouton
+/// lance leur mise à jour après confirmation, et celui du disque, qui mène à la carte « Faire de la place » de l'onglet
+/// Stockage (rien n'est effacé ici).
 fn ouvrir_conseil(etat: Etat, cible: String) {
     if cible == score::ACTION_PILOTES {
         spawn_forever(mettre_a_jour_pilotes(etat));
+    } else if cible == score::ACTION_MENAGE {
+        etat.changer_page(ONGLET_STOCKAGE);
     } else {
         etat.ouvrir(&cible);
     }
@@ -318,8 +359,11 @@ fn ouvrir_conseil(etat: Etat, cible: String) {
 pub fn PageBilan() -> Element {
     let etat = use_context::<Etat>();
     let page = etat.bilan;
+    // Une seule fois, à l'ouverture de la fenêtre.
+    use_hook(move || { spawn_forever(relancer_si_perime(etat)); });
     let resultat = page.resultat.read().clone();
     let en_cours = *etat.bilan_en_cours.read();
+    let relu = *page.relu.read();
     let note = resultat.as_ref().and_then(analyse::score_global);
     let (niveau_lu, phrase_lue) = analyse::interpretation(note);
 
@@ -330,8 +374,10 @@ pub fn PageBilan() -> Element {
                    else { format!("En cours : {nom}…") };
         ("Analyse en cours", "gris", "Analyse de ton PC en cours…".to_string(), info)
     } else if let Some(r) = &resultat {
-        (analyse::etat(niveau_lu), niveau_lu, phrase_lue.to_string(),
-         format!("Analyse du {}, terminée en {:.0} s.", r.date.format("%d/%m/%Y à %H:%M"), r.duree))
+        // Bilan d'une ouverture précédente : on dit de quand il date, pas le temps qu'il avait pris.
+        let info = if relu { dernier_bilan::ligne_information(r.date, Local::now().naive_local()) }
+                   else { format!("Analyse du {}, terminée en {:.0} s.", r.date.format("%d/%m/%Y à %H:%M"), r.duree) };
+        (analyse::etat(niveau_lu), niveau_lu, phrase_lue.to_string(), info)
     } else {
         ("Pas encore analysé", "gris", "Clique sur « Analyser mon PC » pour commencer.".to_string(),
          "L'analyse prend moins d'une minute. Elle lit ton PC sans rien changer.".to_string())
@@ -340,6 +386,7 @@ pub fn PageBilan() -> Element {
     let teinte = if resultat.is_none() || note.is_none() { "neutre" } else { niveau_lu };
     let bouton_analyse = if en_cours { "  Analyse en cours…" } else if resultat.is_some() { "  Relancer l'analyse" } else { "  Analyser mon PC" };
     let comparaison = page.comparaison.read().clone();
+    let prevision = page.prevision.read().clone();
     let serie = page.serie.read().clone();
     let copie = *page.copie.read();
     let numero = *page.numero.read();
@@ -369,7 +416,15 @@ pub fn PageBilan() -> Element {
             div { class: "colonne",
                 // Zone principale : l'anneau du score, son interprétation et le bouton d'analyse.
                 div { class: "verre r-26 heros",
-                    canvas { id: "jauge", role: "img", "aria-label": "Score : pas encore analysé" }
+                    canvas { id: "jauge", role: "img", "aria-label": "Score : pas encore analysé",
+                        // Dernier bilan réaffiché à l'ouverture : son anneau, dès que la page est montée. Sans
+                        // animation : rien ne vient d'être mesuré.
+                        onmounted: move |_| {
+                            if let Some(resultat) = page.resultat.peek().as_ref() {
+                                dessiner_jauge(analyse::score_global(resultat), false);
+                            }
+                        },
+                    }
                     div { class: "droite",
                         Pastille { texte: pastille_texte, niveau: pastille_niveau }
                         div { class: "t-titre", style: "margin-top:2px", "{phrase}" }
@@ -413,6 +468,10 @@ pub fn PageBilan() -> Element {
                             for (i, ligne) in comparaison[1..].iter().enumerate() {
                                 p { key: "{i}", "{ligne}" }
                             }
+                        }
+                        // Un peu plus en avant que les lignes de la comparaison : c'est ce qui se prépare à l'avance.
+                        if let Some(prevision) = prevision {
+                            div { class: "t-fort", style: "margin-top:10px", "{prevision}" }
                         }
                     }
                     Graphique { entrees: serie, animer: numero > 0 }
@@ -479,8 +538,10 @@ async fn effacer_historique(etat: Etat) {
         etat.annoncer("L'historique n'a pas pu être effacé.", "erreur", 4500);
         return;
     }
+    // Le dernier bilan est effacé avec l'historique ; ce qui est à l'écran reste jusqu'à la fermeture.
     page.serie.set(Vec::new());
     page.comparaison.set(vec!["Historique effacé.".to_string()]);
+    page.prevision.set(None);
     etat.annoncer("Historique effacé.", "valide", 4500);
 }
 
@@ -577,6 +638,13 @@ fn CartePartie(cle: &'static str) -> Element {
                 button { class: "lien", onclick: move |_| etat.changer_page(ONGLET_STOCKAGE),
                     Icone { nom: "stockage", taille: 12 }
                     " Voir ce qui prend de la place"
+                }
+            }
+            // La carte « Faire de la place » de l'onglet Stockage vide tout ça d'un seul geste : ici, on y mène seulement.
+            if cle == "fichiers" {
+                button { class: "lien", onclick: move |_| etat.changer_page(ONGLET_STOCKAGE),
+                    Icone { nom: "stockage", taille: 12 }
+                    " Faire de la place"
                 }
             }
             if a_installer || pilotes_en_cours && cle == "pilotes" {

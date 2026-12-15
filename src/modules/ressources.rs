@@ -17,20 +17,20 @@ const NB_PROCESSUS: usize = 5;
 const SYSTEM_PROCESS_INFORMATION: i32 = 5;
 const STATUS_INFO_LENGTH_MISMATCH: u32 = 0xC000_0004;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Ram {
     pub total: i64,
     pub utilise: i64,
     pub pourcentage: f64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Processus {
     pub nom: String,
     pub octets: i64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Ressources {
     pub constats: Vec<String>,
     pub ram: Ram,

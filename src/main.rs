@@ -5,6 +5,7 @@
 
 mod analyse;
 mod config;
+mod dernier_bilan;
 mod historique;
 mod journal;
 mod modules;
@@ -21,10 +22,15 @@ fn cli() {
     println!("Analyse en cours, cela prend moins d'une minute...\n");
     let resultat = analyse::analyser(&mut |_, _, _| {});
     println!("{}", analyse::rapport_texte(&resultat));
-    let entrees = historique::enregistrer(&resultat, &journal::dossier_par_defaut());
+    let dossier = journal::dossier_par_defaut();
+    let entrees = historique::enregistrer(&resultat, &dossier);
+    dernier_bilan::enregistrer(&resultat, &dossier); // la fenêtre le réaffichera à sa prochaine ouverture
     if analyse::score_global(&resultat).is_some() {
         println!("\nDepuis la dernière fois :");
         println!("{}", historique::comparer(&entrees, &analyse::NOMS).join("\n"));
+        if let Some(prevision) = historique::prevision(&resultat, &entrees, chrono::Local::now().naive_local()) {
+            println!("{prevision}");
+        }
     }
     println!("\n=== Détails ===");
     if let Some(demarrage) = &resultat.modules.demarrage {

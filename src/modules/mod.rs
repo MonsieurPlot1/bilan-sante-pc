@@ -10,6 +10,7 @@ pub mod doublons;
 pub mod fichiers;
 pub mod installation_pilotes;
 pub mod jeux;
+pub mod menage;
 pub mod mise_a_jour;
 pub mod pilotes;
 pub mod redemarrage;
@@ -18,7 +19,7 @@ pub mod score;
 pub mod stockage;
 
 /// État de la batterie dans une analyse.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum EtatBatterie {
     /// PC sans batterie : la partie n'apparaît pas.
     #[default]
@@ -29,7 +30,7 @@ pub enum EtatBatterie {
 }
 
 /// Résultat de chaque module (None : il a planté ou n'a pas été lancé).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Modules {
     pub demarrage: Option<demarrage::Demarrage>,
     pub disque: Option<disque::Disque>,

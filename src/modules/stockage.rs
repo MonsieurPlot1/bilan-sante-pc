@@ -89,6 +89,20 @@ fn extension(nom: &str) -> String {
     sans_points.rfind('.').map_or(String::new(), |position| sans_points[position..].to_lowercase())
 }
 
+/// Projets de création et fichiers de récupération que le classement ci-dessus range dans « Autres ».
+const PROJETS: [&str; 19] = [".blend", ".kra", ".xcf", ".ai", ".indd", ".aep", ".prproj", ".veg", ".drp", ".fla", ".max", ".ma",
+                             ".mb", ".c4d", ".fbx", ".rbxl", ".rbxlx", ".asd", ".wbk"];
+
+/// Vrai si ce nom de fichier ressemble à un fichier personnel : document, photo, vidéo, musique ou projet de création.
+/// « Faire de la place » (module menage) laisse ces fichiers-là dans le dossier temporaire : des logiciels y rangent
+/// leurs sauvegardes automatiques (Blender…), et un document ouvert depuis un zip ou un mail y est enregistré.
+pub fn semble_personnel(nom: &str) -> bool {
+    let extension = extension(nom);
+    matches!(categorie_extension(&extension), "videos" | "photos" | "musique" | "documents")
+        || PROJETS.contains(&extension.as_str())
+        || extension.starts_with(".blend") // .blend1, .blend2… : les versions précédentes gardées par Blender
+}
+
 /// Fichiers de Windows à la racine du disque, montrés à part dans Système (souvent plusieurs Go).
 fn fichier_systeme(nom: &str) -> Option<&'static str> {
     Some(match nom {
@@ -972,6 +986,17 @@ pub mod tests {
             (r"C:\Temp", "Fichiers temporaires de Windows"),
         ] {
             assert_eq!(nom_element(chemin, &lieux), attendu);
+        }
+    }
+
+    #[test]
+    fn fichiers_qui_semblent_personnels() {
+        for nom in ["Decor_Paliers_10280_autosave.blend", "quit.blend", "scene.blend1", "lettre.DOCX", "photo.jpg", "clip.mp4",
+                    "morceau.mp3", "notes.txt", "affiche.psd", "place.rbxl"] {
+            assert!(semble_personnel(nom), "{nom}");
+        }
+        for nom in ["vieux.tmp", "journal.log", "installeur.exe", "paquet.cab", "archive.zip", "donnees.bin", "sans_extension"] {
+            assert!(!semble_personnel(nom), "{nom}");
         }
     }
 

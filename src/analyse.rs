@@ -38,19 +38,25 @@ pub fn aide() -> String {
     format!("Les détails sont dans le journal : {}", journal::dossier_par_defaut().join("bilan.log").display())
 }
 
-/// Résultat d'une analyse.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// Résultat d'une analyse. Il se garde dans un fichier pour être réaffiché à l'ouverture (voir dernier_bilan.rs) :
+/// à la relecture, chaque clé doit être une clé connue, sinon tout le fichier est écarté.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Resultat {
     pub modules: Modules,
     /// Les parties montrées, dans l'ordre d'affichage : un module « non applicable » (batterie d'un PC fixe) n'y est pas.
+    #[serde(deserialize_with = "crate::dernier_bilan::lire_parties")]
     pub presents: Vec<&'static str>,
     pub bilan: Option<Bilan>,
     /// (clé, message), dans l'ordre où les pannes sont arrivées.
+    #[serde(deserialize_with = "crate::dernier_bilan::lire_erreurs")]
     pub erreurs: Vec<(&'static str, String)>,
     pub duree: f64,
     pub date: NaiveDateTime,
-    /// Rempli après l'analyse (None : l'historique n'a pas pu être lu ou enregistré).
+    /// Rempli après l'analyse (None : l'historique n'a pas pu être lu ou enregistré). Pas gardé dans le fichier, comme
+    /// la comparaison : à l'ouverture, elle est refaite à partir de l'historique.
+    #[serde(skip)]
     pub historique: Option<Vec<Entree>>,
+    #[serde(skip)]
     pub comparaison: Vec<String>,
 }
 

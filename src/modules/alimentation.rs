@@ -29,7 +29,7 @@ pub const EFFICACITE: i32 = 1;
 const PLAN_ECONOMIES: GUID = GUID::from_u128(0xa1841308_3541_4fab_bc81_f71556f20b4a);
 const EFFECTIVE_POWER_MODE_V2: u32 = 2;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Alimentation {
     pub constats: Vec<String>,
     pub mode: Option<i32>,

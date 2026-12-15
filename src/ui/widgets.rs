@@ -131,7 +131,7 @@ pub fn CarteConseil(numero: usize, texte: String, lien: Lien, ouvrir: EventHandl
                 div { class: "selectionnable", "{texte}" }
                 if let Some((libelle, cible)) = lien {
                     button { class: "teinte-action", tabindex: "0", onclick: move |_| ouvrir.call(cible.clone()),
-                        Icone { nom: if cible_est_action(&libelle) { "telechargement" } else { "ouvrir" }, taille: 12 }
+                        Icone { nom: icone_du_lien(&libelle), taille: 12 }
                         " {libelle}"
                     }
                 }
@@ -140,8 +140,13 @@ pub fn CarteConseil(numero: usize, texte: String, lien: Lien, ouvrir: EventHandl
     }
 }
 
-fn cible_est_action(libelle: &str) -> bool {
-    libelle == "Mettre à jour les pilotes"
+/// L'icône dit ce que fait le bouton : il installe, il mène à l'onglet Stockage, ou il ouvre une page de Windows.
+fn icone_du_lien(libelle: &str) -> &'static str {
+    match libelle {
+        "Mettre à jour les pilotes" => "telechargement",
+        "Faire de la place" => "stockage",
+        _ => "ouvrir",
+    }
 }
 
 /// Texte pour un message seul dans une carte.

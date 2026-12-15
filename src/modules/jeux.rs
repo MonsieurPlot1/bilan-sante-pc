@@ -26,7 +26,7 @@ const PRINCIPAL: u32 = 0x4; // DISPLAY_DEVICE_PRIMARY_DEVICE
 const MODE_ACTUEL: u32 = u32::MAX; // ENUM_CURRENT_SETTINGS
 pub const ENTRELACE: u32 = 0x2; // DM_INTERLACED : image moins nette, pas un vrai réglage à conseiller
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Ecran {
     pub principal: bool,
     pub largeur: u32,
@@ -35,7 +35,7 @@ pub struct Ecran {
     pub maximum: u32,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Carte {
     pub nom: String,
     pub fabricant: String,
@@ -44,7 +44,7 @@ pub struct Carte {
     pub memoire: u64,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Jeux {
     pub constats: Vec<String>,
     pub ecrans: Vec<Ecran>,

@@ -14,7 +14,7 @@ dioxus = { version = "0.7", default-features = false, features = ["desktop", "ho
 tokio = { version = "1", features = ["rt", "time", "sync"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-chrono = "0.4"
+chrono = { version = "0.4", features = ["serde"] }
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 roxmltree = "0.21"
 blake2 = "0.10"

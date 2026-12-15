@@ -6,14 +6,16 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{NaiveDateTime, TimeDelta};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, TimeDelta};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::analyse::Resultat;
 use crate::config;
+use crate::dernier_bilan;
 use crate::journal;
 use crate::modules::disque::taille_lisible;
+use crate::modules::pilotes::MOIS;
 use crate::modules::score::disque_systeme;
 
 const NB_MAX_ENTREES: usize = 200; // le fichier ne grossit pas sans fin
@@ -23,6 +25,11 @@ const SEUIL_DISQUE: i64 = 500 * 1024 * 1024; // en dessous, la différence d'esp
 const RECUL_MIN: TimeDelta = TimeDelta::days(7);
 const RECUL_MAX: TimeDelta = TimeDelta::days(30);
 const SEUIL_TENDANCE: i64 = 1024 * 1024 * 1024;
+// Prévision « le disque sera plein » : pas au-delà de six mois (trop incertain), et « d'ici demain » en dessous de deux jours.
+const PREVISION_JOURS_MAX: f64 = 180.0;
+const PREVISION_JOURS_DEMAIN: f64 = 2.0;
+const SECONDES_PAR_JOUR: f64 = 86_400.0;
+const GO: f64 = 1024.0 * 1024.0 * 1024.0;
 
 /// Une analyse enregistrée. Le JSON lu est gardé tel quel : les entrées déjà là sont réécrites sans changement.
 #[derive(Clone, Debug, PartialEq)]
@@ -142,10 +149,11 @@ fn ecrire(entrees: &[Entree], dossier: &Path) -> std::io::Result<()> {
     fs::rename(temporaire, chemin) // remplacement d'un coup : jamais de fichier à moitié écrit
 }
 
+/// Efface tout ce que l'application a gardé des analyses : l'historique, et le dernier bilan réaffiché à l'ouverture.
 pub fn effacer(dossier: &Path) -> std::io::Result<()> {
     match fs::remove_file(fichier(dossier)) {
         Err(erreur) if erreur.kind() != std::io::ErrorKind::NotFound => Err(erreur),
-        _ => Ok(()),
+        _ => dernier_bilan::effacer(dossier),
     }
 }
 
@@ -163,23 +171,80 @@ fn ecart(valeur: f64) -> String {
     if valeur > 0.0 { format!("+{}", nombre(valeur)) } else if valeur == 0.0 { "=".to_string() } else { nombre(valeur) }
 }
 
-/// Évolution de l'espace utilisé sur le disque de Windows sur le dernier mois, ou None.
+/// Les deux analyses entre lesquelles l'évolution du disque se mesure : (référence, dernière), ou None.
 ///
 /// Référence : la plus ancienne analyse du dernier mois qui a au moins une semaine (sinon, pas assez de recul).
-pub fn tendance_disque(entrees: &[Entree]) -> Option<String> {
+fn reference_disque(entrees: &[Entree]) -> Option<(&Entree, &Entree)> {
     let derniere = entrees.last()?;
-    let utilise = derniere.disque_utilise?;
+    derniere.disque_utilise?;
     let reference = entrees.iter().find(|e| {
         let recul = derniere.date - e.date;
         e.disque_utilise.is_some() && RECUL_MIN <= recul && recul <= RECUL_MAX
     })?;
-    let difference = (utilise - reference.disque_utilise?) as i64;
+    Some((reference, derniere))
+}
+
+/// Évolution de l'espace utilisé sur le disque de Windows sur le dernier mois, ou None.
+pub fn tendance_disque(entrees: &[Entree]) -> Option<String> {
+    let (reference, derniere) = reference_disque(entrees)?;
+    let difference = (derniere.disque_utilise? - reference.disque_utilise?) as i64;
     if difference.abs() < SEUIL_TENDANCE {
         return None;
     }
     let sens = if difference > 0 { "de plus" } else { "de moins" };
     Some(format!("Depuis le {} : {} {sens} utilisés sur le disque de Windows", reference.date.format("%d/%m"),
                  taille_lisible(difference.abs())))
+}
+
+/// « 0,7 Go » de plus par jour, ou « 35 Mo » quand c'est trop peu pour se compter en Go.
+fn rythme_lisible(octets_par_jour: f64) -> String {
+    let go = octets_par_jour / GO;
+    if go < 0.05 { format!("{:.0} Mo", go * 1024.0) } else { format!("{go:.1} Go").replace('.', ",") }
+}
+
+/// « 3 janvier », avec l'année si ce n'est pas celle d'aujourd'hui.
+fn jour_lisible(jour: NaiveDate, aujourd_hui: NaiveDate) -> String {
+    let numero = if jour.day() == 1 { "1er".to_string() } else { jour.day().to_string() };
+    let annee = if jour.year() == aujourd_hui.year() { String::new() } else { format!(" {}", jour.year()) };
+    format!("{numero} {}{annee}", MOIS[jour.month0() as usize])
+}
+
+/// Quand le disque de Windows (de `total` octets) sera plein, s'il continue à se remplir au rythme du dernier mois.
+///
+/// Même référence que `tendance_disque`. None s'il n'y a rien à annoncer : pas assez de recul, moins de 1 Go de plus
+/// sur la période (ou un disque qui se vide), disque déjà plein, ou plein dans plus de six mois.
+pub fn prevision_disque(entrees: &[Entree], total: i64, maintenant: NaiveDateTime) -> Option<String> {
+    let (reference, derniere) = reference_disque(entrees)?;
+    let utilise = derniere.disque_utilise?;
+    let (gagne, libre) = (utilise - reference.disque_utilise?, total as f64 - utilise);
+    if gagne < SEUIL_TENDANCE as f64 || libre <= 0.0 {
+        return None;
+    }
+    let jours = |duree: TimeDelta| duree.num_seconds() as f64 / SECONDES_PAR_JOUR;
+    let rythme = gagne / jours(derniere.date - reference.date); // octets de plus par jour
+    // Compté depuis maintenant : le dernier bilan peut dater (il est réaffiché à l'ouverture).
+    let restants = libre / rythme - jours(maintenant - derniere.date);
+    if restants > PREVISION_JOURS_MAX {
+        return None;
+    }
+    let debut = format!("À ce rythme ({} de plus par jour depuis le {}), le disque de Windows",
+                        rythme_lisible(rythme), reference.date.format("%d/%m"));
+    Some(if restants <= 0.0 {
+        format!("{debut} est sans doute déjà presque plein.") // jamais une date passée
+    } else if restants < PREVISION_JOURS_DEMAIN {
+        format!("{debut} sera plein d'ici demain.")
+    } else {
+        let plein = maintenant + TimeDelta::seconds((restants * SECONDES_PAR_JOUR) as i64);
+        format!("{debut} sera plein vers le {}.", jour_lisible(plein.date(), maintenant.date()))
+    })
+}
+
+/// La prévision pour le disque de Windows d'une analyse (sa taille vient de la partie Disque), ou None. Rien non plus
+/// pour une analyse incomplète : elle n'est pas dans l'historique, qui s'arrête alors à une analyse plus ancienne.
+pub fn prevision(resultat: &Resultat, entrees: &[Entree], maintenant: NaiveDateTime) -> Option<String> {
+    resultat.bilan.as_ref()?.score?;
+    let systeme = disque_systeme(&resultat.modules.disque.as_ref()?.disques)?;
+    prevision_disque(entrees, systeme.total, maintenant)
 }
 
 /// Lignes « Depuis la dernière fois » entre les deux dernières analyses, puis l'évolution du disque.
@@ -389,5 +454,129 @@ mod tests {
         assert_eq!(entrees[0].score_version, None);
         let relu: Value = serde_json::from_slice(&fs::read(fichier(dossier.path())).unwrap()).unwrap();
         assert_eq!(relu[0], serde_json::from_str::<Value>(ancien).unwrap()[0]);
+    }
+
+    #[test]
+    fn effacer_retire_aussi_le_dernier_bilan() {
+        let dossier = tempfile::tempdir().unwrap();
+        let analyse = r(70, 50.0, 0);
+        enregistrer(&analyse, dossier.path());
+        dernier_bilan::enregistrer(&analyse, dossier.path());
+        assert!(dernier_bilan::charger(dossier.path()).is_some());
+        effacer(dossier.path()).unwrap();
+        assert!(charger(dossier.path()).is_empty() && dernier_bilan::charger(dossier.path()).is_none());
+        assert!(!fichier(dossier.path()).exists() && !dernier_bilan::fichier(dossier.path()).exists());
+        // Même sans historique (jamais écrit, ou mis de côté), le dernier bilan est effacé.
+        dernier_bilan::enregistrer(&analyse, dossier.path());
+        effacer(dossier.path()).unwrap();
+        assert!(!dernier_bilan::fichier(dossier.path()).exists());
+    }
+
+    // --- Prévision du disque plein ---
+
+    /// Entrées de l'historique, sans fichier : (Go utilisés, jours après le 1er octobre 2026 à 9 h).
+    fn entrees(mesures: &[(f64, u64)]) -> Vec<Entree> {
+        mesures.iter().map(|(utilise, jours)| entree(&r(70, *utilise, *jours)).unwrap()).collect()
+    }
+
+    fn jour(jours: u64) -> NaiveDateTime {
+        debut() + Days::new(jours)
+    }
+
+    fn go(valeur: f64) -> i64 {
+        (valeur * GO) as i64
+    }
+
+    /// 14 Go de plus en 20 jours (0,7 Go par jour), dernière analyse le 21 octobre.
+    fn remplissage() -> Vec<Entree> {
+        entrees(&[(50.0, 0), (64.0, 20)])
+    }
+
+    #[test]
+    fn prevision_du_disque_plein() {
+        // Disque de 100 Go : il en reste 36, pleins en 51 jours et demi, le 11 décembre.
+        assert_eq!(prevision_disque(&remplissage(), go(100.0), jour(20)).unwrap(),
+                   "À ce rythme (0,7 Go de plus par jour depuis le 01/10), le disque de Windows sera plein vers le 11 décembre.");
+        // Bilan réaffiché dix jours plus tard : la date annoncée ne bouge pas.
+        assert!(prevision_disque(&remplissage(), go(100.0), jour(30)).unwrap().ends_with("sera plein vers le 11 décembre."));
+    }
+
+    #[test]
+    fn prevision_avec_l_annee_si_ce_n_est_pas_la_meme() {
+        // 51,8 Go libres : pleins 74 jours après le 21 octobre, le 3 janvier 2027.
+        assert!(prevision_disque(&remplissage(), go(115.8), jour(20)).unwrap().ends_with("sera plein vers le 3 janvier 2027."));
+        let nouvel_an = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
+        assert!(prevision_disque(&remplissage(), go(115.8), nouvel_an).unwrap().ends_with("sera plein vers le 3 janvier."));
+        let mars = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        assert_eq!(jour_lisible(mars, mars), "1er mars");
+        assert_eq!(jour_lisible(NaiveDate::from_ymd_opt(2026, 8, 31).unwrap(), mars), "31 août 2026");
+    }
+
+    #[test]
+    fn prevision_avec_la_meme_reference_que_l_evolution() {
+        // La plus ancienne analyse du dernier mois (le 11 octobre) : 12 Go de plus en 25 jours.
+        let lues = entrees(&[(40.0, 0), (50.0, 10), (60.0, 20), (62.0, 35)]);
+        assert!(tendance_disque(&lues).unwrap().starts_with("Depuis le 11/10 : 12,0 Go de plus"));
+        assert!(prevision_disque(&lues, go(100.0), jour(35)).unwrap().starts_with("À ce rythme (0,5 Go de plus par jour depuis le 11/10)"));
+    }
+
+    #[test]
+    fn pas_de_prevision_sans_raison() {
+        let prevoir = |mesures: &[(f64, u64)], total: f64| prevision_disque(&entrees(mesures), go(total), jour(mesures.last().unwrap().1));
+        assert_eq!(prevoir(&[(50.0, 0), (50.9, 20)], 55.0), None); // moins de 1 Go de plus sur la période
+        assert_eq!(prevoir(&[(50.0, 0), (50.0, 20)], 55.0), None);
+        assert_eq!(prevoir(&[(60.0, 0), (50.0, 20)], 55.0), None); // le disque se vide
+        assert_eq!(prevoir(&[(50.0, 0), (64.0, 6)], 100.0), None); // pas assez de recul : moins d'une semaine
+        assert_eq!(prevoir(&[(50.0, 0), (64.0, 31)], 100.0), None); // aucune analyse dans le dernier mois
+        assert_eq!(prevoir(&[(64.0, 20)], 100.0), None); // une seule analyse
+        assert_eq!(prevision_disque(&[], go(100.0), jour(0)), None);
+        assert_eq!(prevoir(&[(50.0, 0), (64.0, 20)], 64.0), None); // déjà plein : rien à prévoir
+        assert_eq!(prevoir(&[(50.0, 0), (64.0, 20)], 0.0), None); // taille du disque inconnue
+    }
+
+    #[test]
+    fn pas_de_prevision_au_dela_de_six_mois() {
+        // 0,5 Go par jour : 90,5 Go libres font 181 jours, 89,5 Go en font 179.
+        let lues = entrees(&[(50.0, 0), (60.0, 20)]);
+        assert_eq!(prevision_disque(&lues, go(150.5), jour(20)), None);
+        assert!(prevision_disque(&lues, go(149.5), jour(20)).unwrap().contains("sera plein vers le 18 avril 2027."));
+        // Compté depuis aujourd'hui : dix jours plus tard, 181 jours sont devenus 171.
+        assert!(prevision_disque(&lues, go(150.5), jour(30)).is_some());
+    }
+
+    #[test]
+    fn prevision_toute_proche_ou_deja_passee() {
+        // 1 Go libre à 0,7 Go par jour : un jour et demi.
+        assert_eq!(prevision_disque(&remplissage(), go(65.0), jour(20)).unwrap(),
+                   "À ce rythme (0,7 Go de plus par jour depuis le 01/10), le disque de Windows sera plein d'ici demain.");
+        // 1,5 Go libre : un peu plus de deux jours, la date est donnée.
+        assert!(prevision_disque(&remplissage(), go(65.5), jour(20)).unwrap().ends_with("sera plein vers le 23 octobre."));
+        // Bilan réaffiché 60 jours après, alors que le disque devait être plein au bout de 51 : pas de date passée.
+        assert_eq!(prevision_disque(&remplissage(), go(100.0), jour(80)).unwrap(),
+                   "À ce rythme (0,7 Go de plus par jour depuis le 01/10), le disque de Windows est sans doute déjà presque plein.");
+    }
+
+    #[test]
+    fn rythme_en_go_ou_en_mo() {
+        assert_eq!(rythme_lisible(0.7 * GO), "0,7 Go");
+        assert_eq!(rythme_lisible(12.34 * GO), "12,3 Go");
+        assert_eq!(rythme_lisible(0.034 * GO), "35 Mo"); // 1 Go en un mois : « 0,0 Go » ne dirait rien
+        // Disque presque plein qui se remplit lentement : 1,02 Go en 30 jours, 3,98 Go libres.
+        assert!(prevision_disque(&entrees(&[(50.0, 0), (51.02, 30)]), go(55.0), jour(30)).unwrap()
+            .starts_with("À ce rythme (35 Mo de plus par jour depuis le 01/10)"));
+    }
+
+    #[test]
+    fn prevision_d_une_analyse() {
+        // La taille du disque de Windows vient de la partie Disque de l'analyse.
+        let mut analyse = r(70, 64.0, 20);
+        analyse.modules.disque.as_mut().unwrap().disques[0].total = go(100.0);
+        assert_eq!(prevision(&analyse, &remplissage(), jour(20)), prevision_disque(&remplissage(), go(100.0), jour(20)));
+        assert!(prevision(&analyse, &remplissage(), jour(20)).is_some());
+        // Analyse incomplète (elle n'est pas dans l'historique) ou partie Disque en panne : rien.
+        let mut incomplete = resultat(None, 64.0, 20, config::SCORE_VERSION);
+        incomplete.modules.disque.as_mut().unwrap().disques[0].total = go(100.0);
+        assert_eq!(prevision(&incomplete, &remplissage(), jour(20)), None);
+        assert_eq!(prevision(&Resultat { modules: Modules::default(), ..analyse }, &remplissage(), jour(20)), None);
     }
 }

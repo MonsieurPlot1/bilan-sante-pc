@@ -17,7 +17,7 @@ const CLE_RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Où Windows note les programmes désactivés dans Paramètres > Applications > Démarrage.
 const CLE_APPROUVES: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Programme {
     pub nom: String,
     pub chemin: String,
@@ -26,7 +26,7 @@ pub struct Programme {
     pub actif: bool,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Demarrage {
     pub constats: Vec<String>,
     pub programmes: Vec<Programme>,

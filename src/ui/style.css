@@ -314,6 +314,24 @@ button.rond:disabled { color: var(--texte-3); }
 .surtout { padding: 6px 0 0 12px; color: var(--texte-2); }
 .bloc-doublons { padding: 18px 22px; display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
 .bloc-doublons > button { align-self: flex-start; }
+/* « Faire de la place » : une liste à cocher, puis un seul bouton pour tout ce qui est coché. */
+.menage { padding: 18px 22px; display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
+.postes { display: flex; flex-direction: column; margin: 0 -10px; }
+.postes > * + * { border-top: 1px solid var(--separateur); }
+.ligne-poste { display: flex; align-items: center; gap: 12px; padding: 9px 8px 9px 10px; min-width: 0; cursor: pointer; }
+.ligne-poste > .textes { flex: 1; min-width: 60px; display: flex; flex-direction: column; gap: 2px; }
+.ligne-poste .taille { min-width: 70px; text-align: right; white-space: nowrap; }
+.ligne-poste.inactive { cursor: default; }
+.ligne-poste.inactive .case { opacity: .5; }
+.case { flex: none; width: 20px; height: 20px; border-radius: 7px; display: flex; align-items: center; justify-content: center;
+        border: 1.5px solid var(--texte-3); color: transparent; outline: none;
+        transition: background-color .15s var(--sortie), border-color .15s var(--sortie); }
+.case.cochee { background-color: var(--accent); border-color: var(--accent); color: white; }
+.case:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-clair) 45%, transparent); }
+.pied-menage { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px; margin-top: 2px; }
+.pied-menage .selection { display: flex; align-items: center; gap: 14px; margin-left: auto; }
+.pied-menage .selection b { color: var(--texte); }
+.menage button.destructif:disabled { background: color-mix(in srgb, var(--vif-rouge) 43%, transparent); color: rgba(255,255,255,.78); filter: none; }
 .aide { padding: 16px 22px 14px; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
 .compteurs { display: flex; gap: 24px; margin-top: 10px; }
 .compteur { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }

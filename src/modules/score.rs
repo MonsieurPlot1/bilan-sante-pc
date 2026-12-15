@@ -40,6 +40,9 @@ pub fn lien_mode_jeu() -> Lien { lien(PARAMETRES, "ms-settings:gaming-gamemode")
 /// Seul bouton de conseil qui agit : il lance la mise à jour des pilotes, après confirmation (voir ui/bilan.rs).
 pub const ACTION_PILOTES: &str = "bilan:mettre-a-jour-pilotes";
 pub fn lien_pilotes() -> Lien { lien("Mettre à jour les pilotes", ACTION_PILOTES) }
+/// Mène à la carte « Faire de la place » de l'onglet Stockage (voir ui/bilan.rs) : il n'efface rien lui-même.
+pub const ACTION_MENAGE: &str = "bilan:faire-de-la-place";
+pub fn lien_menage() -> Lien { lien("Faire de la place", ACTION_MENAGE) }
 
 /// Application de chaque fabricant qui met à jour le pilote de la carte graphique.
 fn appli_pilotes(fabricant: &str) -> &'static str {
@@ -120,7 +123,7 @@ fn conseil_disque(disque: &InfoDisque) -> String {
         "Plus il se remplit, plus Windows ralentit : mieux vaut garder de la marge."
     };
     format!("Ton disque {} est plein à {:.0} % (il reste {}). {effet} L'onglet Stockage montre ce qui prend le plus de \
-             place. Vide aussi la Corbeille et lance Paramètres > Système > Stockage > Recommandations de nettoyage.",
+             place, et sa carte « Faire de la place » libère d'un seul geste ce qui se refabrique tout seul.",
             disque.disque.trim_end_matches('\\'), disque.pourcentage, taille_lisible(disque.libre))
 }
 
@@ -333,7 +336,7 @@ fn conseils_demarrage(nb_programmes: usize, points: f64) -> Vec<Conseil> {
 fn conseils_disque(disque: &Disque, points: f64) -> Vec<Conseil> {
     let Some(systeme) = disque_systeme(&disque.disques) else { return Vec::new() };
     let impact = points * (1.0 - sante_disque(disque));
-    let mut conseils = vec![(impact, conseil_disque(systeme), lien_stockage())];
+    let mut conseils = vec![(impact, conseil_disque(systeme), lien_menage())];
     if let Some((texte, lien)) = conseil_dossier(&disque.gros_dossiers) {
         conseils.push((impact, texte, lien)); // tri stable : reste après le conseil disque
     }
@@ -409,11 +412,13 @@ pub fn conseils_pilotes(resultat: &pilotes::Pilotes) -> Vec<Conseil> {
 // --- Le bilan ---
 
 /// Score global, score par module et conseils (les plus utiles d'abord).
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Bilan {
     /// None si un module manque ou est en erreur (il serait trompeur).
     pub score: Option<i64>,
+    #[serde(deserialize_with = "crate::dernier_bilan::lire_points")]
     pub scores: Vec<(&'static str, i64)>,
+    #[serde(deserialize_with = "crate::dernier_bilan::lire_points")]
     pub bareme: Vec<(&'static str, i64)>,
     pub conseils: Vec<String>,
     /// Même ordre que les conseils, None si pas de bouton.
@@ -867,7 +872,7 @@ pub mod tests {
         assert!(r.conseils[1].contains("Téléchargements")); // AppData n'est jamais proposé
         assert!(r.conseils[2].contains("12 programmes"));
         // Un bouton « Ouvrir » par conseil, dans le même ordre.
-        assert_eq!(r.liens, [lien_stockage(), lien("Ouvrir le dossier", r"C:\Users\moi\Downloads"), lien_demarrage()]);
+        assert_eq!(r.liens, [lien_menage(), lien("Ouvrir le dossier", r"C:\Users\moi\Downloads"), lien_demarrage()]);
     }
 
     #[test]

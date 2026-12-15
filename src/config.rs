@@ -80,3 +80,7 @@ pub const PILOTES_ANCIENS_IMPACT: f64 = 4.0;
 // Conseils.
 pub const NB_CONSEILS_MAX: usize = 3;
 pub const GROS_DOSSIER_SEUIL: i64 = 5 * 1024 * 1024 * 1024; // un dossier personnel est signalé à partir de 5 Go
+
+// Ouverture de l'application.
+/// Le dernier bilan est réaffiché à l'ouverture. S'il a plus que ça (en heures), l'analyse repart toute seule.
+pub const ANALYSE_AUTO_HEURES: i64 = 12;

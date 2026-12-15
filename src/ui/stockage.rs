@@ -1,10 +1,11 @@
 //! Page Stockage : ce qui prend de la place sur un disque, classé en 12 catégories, et les doublons.
 //!
-//! Les boutons « Afficher » ouvrent seulement l'Explorateur. Seule action qui modifie le PC : « Supprimer »,
-//! sur un fichier ou un dossier de l'analyse, le supprime définitivement après confirmation (jamais ce qui
-//! casserait Windows ou le profil, voir stockage::supprimable).
+//! Les boutons « Afficher » ouvrent seulement l'Explorateur. Deux actions modifient le PC, chacune après
+//! confirmation : « Supprimer », sur un fichier ou un dossier de l'analyse, le supprime définitivement (jamais ce
+//! qui casserait Windows ou le profil, voir stockage::supprimable) ; « Libérer », dans la carte « Faire de la
+//! place », efface d'un seul geste ce qui est coché parmi ce qui se refabrique tout seul (module menage).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -17,6 +18,7 @@ use crate::journal;
 use crate::modules::connexion::chiffres_groupes;
 use crate::modules::disque::{self, taille_lisible};
 use crate::modules::doublons::{self, Doublons, Groupe};
+use crate::modules::menage::{self, Choix, Libere, Poste};
 use crate::modules::stockage::{self, Categorie, Element as ElementDisque, Lieux, Stockage};
 use crate::modules::fichiers;
 use crate::systeme::{self, ArrierePlan, Espace, dossier_parent};
@@ -41,8 +43,13 @@ const GROUPES: [(&str, &str, &[&str]); 6] = [
 const TEXTE_DOUBLONS: &str = "Cherche les fichiers et les dossiers en double dans tes fichiers personnels (pas dans Windows, \
                               les logiciels ni les jeux, où des copies sont normales). La comparaison lit le contenu des \
                               fichiers sans rien modifier et peut prendre quelques minutes.";
-const TEXTE_AIDE: &str = "Pour faire de la place sans risque, commence par les fichiers temporaires et la Corbeille, \
-                          puis trie Téléchargements. Pour enlever un jeu ou un logiciel, désinstalle-le depuis les \
+const TEXTE_MENAGE: &str = "Fichiers temporaires, caches, rapports de plantage, Corbeille : ce qui se refabrique tout seul ou \
+                            ne sert plus. Tu coches ce qui peut partir et tu confirmes une seule fois. La recherche, elle, \
+                            ne modifie rien.";
+const ANALYSE_A_RELANCER: &str = "De la place a été libérée depuis cette analyse : relance-la pour mettre les catégories à jour.";
+const TEXTE_AIDE: &str = "Pour faire de la place sans risque, commence par la carte « Faire de la place » : elle vide d'un \
+                          seul geste les fichiers temporaires, les caches et, si tu la coches, la Corbeille. Puis trie \
+                          Téléchargements. Pour enlever un jeu ou un logiciel, désinstalle-le depuis les \
                           Paramètres ou son lanceur (Steam, Epic…) : supprimer son dossier à la main laisse des \
                           restes. Ici, « Supprimer » efface un dossier ou un fichier définitivement, sans passer par \
                           la Corbeille : vérifie avec « Afficher » avant. Windows et ton profil restent protégés.";
@@ -102,6 +109,11 @@ struct Page {
     doublons_en_cours: Signal<bool>,
     progression_doublons: Signal<f64>,
     info_doublons: Signal<Option<(String, bool)>>,
+    /// « Faire de la place » : ce que la recherche a trouvé (None : pas encore cherché).
+    menage: Signal<Option<Vec<Poste>>>,
+    menage_coches: Signal<HashSet<Choix>>,
+    /// Ce que la carte dit pendant qu'elle travaille (recherche ou libération).
+    menage_en_cours: Signal<Option<&'static str>>,
     animer: Signal<u64>,
     etat: Etat,
 }
@@ -276,7 +288,8 @@ async fn supprimer(mut page: Page, chemin: String, dossier: bool) {
     };
     let (titre, texte, details) = textes_suppression(&chemin, dossier, avant.values().sum(), nombre, categorie);
     let feuille = Feuille::nouvelle(titre, texte, details).confirmer("Supprimer définitivement").destructif().icone("corbeille");
-    if !etat.demander(feuille).await {
+    // L'onglet a pu se mettre au travail pendant la mesure ou la confirmation (« Faire de la place ») : on n'y touche pas.
+    if !etat.demander(feuille).await || *etat.stockage_occupe.peek() {
         return;
     }
     page.occuper(true); // Windows peut montrer sa progression : rien d'autre ne se lance pendant ce temps
@@ -325,6 +338,262 @@ async fn supprimer(mut page: Page, chemin: String, dossier: bool) {
         etat.annoncer(format!("« {nom} » n'a été supprimé qu'en partie ({libere} libérés) : un fichier est peut-être ouvert dans un programme."), "erreur", 4500);
     } else {
         etat.annoncer(format!("« {nom} » supprimé : {libere} libérés."), "valide", 4500);
+    }
+}
+
+// --- « Faire de la place » : une liste à cocher, une seule confirmation ---
+
+/// Ce qui est coché après une nouvelle recherche : les postes déjà montrés gardent le choix de l'utilisateur, un
+/// nouveau poste prend son réglage d'avance.
+pub fn coches_apres(nouveaux: &[Poste], anciens: Option<&[Poste]>, coches: &HashSet<Choix>) -> HashSet<Choix> {
+    nouveaux.iter()
+        .filter(|poste| {
+            let deja_montre = anciens.is_some_and(|anciens| anciens.iter().any(|ancien| ancien.choix == poste.choix));
+            if deja_montre { coches.contains(&poste.choix) } else { poste.coche }
+        })
+        .map(|poste| poste.choix.clone())
+        .collect()
+}
+
+/// Le texte de la confirmation de « Libérer » : (titre, texte, précision).
+pub fn textes_menage(postes: &[Poste]) -> (String, String, String) {
+    let total: i64 = postes.iter().map(|poste| poste.taille).sum();
+    // Un dossier de compilation est donné avec son chemin complet : c'est un dossier entier qui part.
+    let lignes: Vec<String> = postes.iter().map(|poste| {
+        let ou = if let Choix::Compilation(chemin) = &poste.choix { format!(" : {chemin}") } else { String::new() };
+        format!("• {} ({}){ou}", poste.nom, taille_lisible(poste.taille))
+    }).collect();
+    let mut avertissements: Vec<&str> = Vec::new(); // un seul par sorte de poste, même avec plusieurs dossiers de compilation
+    for avertissement in postes.iter().filter_map(|poste| poste.choix.avertissement()) {
+        if !avertissements.contains(&avertissement) {
+            avertissements.push(avertissement);
+        }
+    }
+    let mut details = "Suppression définitive, sans passer par la Corbeille. Les fichiers en cours d'utilisation sont laissés.".to_string();
+    if !avertissements.is_empty() {
+        details += &format!("\n\n{}", avertissements.join("\n"));
+    }
+    (format!("Libérer {} ?", taille_lisible(total)), lignes.join("\n"), details)
+}
+
+/// Le message d'après la libération, et sa nature (« valide », « info » ou « erreur »).
+pub fn annonce_menage(faits: &[Libere]) -> (String, &'static str) {
+    let libere: i64 = faits.iter().map(|fait| fait.libere).sum();
+    let reste: i64 = faits.iter().map(|fait| fait.reste).sum();
+    let en_cours = "des fichiers sont en cours d'utilisation";
+    match (libere > 0, reste > 0) {
+        (true, false) => (format!("{} libérés.", taille_lisible(libere)), "valide"),
+        (true, true) => (format!("{} libérés. {} n'ont pas pu partir : {en_cours}.", taille_lisible(libere), taille_lisible(reste)), "valide"),
+        (false, true) => (format!("Rien n'a pu partir ({}) : {en_cours}.", taille_lisible(reste)), "erreur"),
+        (false, false) => ("Il n'y avait plus rien à libérer.".to_string(), "info"),
+    }
+}
+
+/// Mesure ce qui peut partir, en fond et en priorité basse, sans rien modifier ; puis montre la liste.
+async fn mesurer_menage(mut page: Page) {
+    page.menage_en_cours.set(Some("Recherche en cours…"));
+    let trouves = en_fond(|| {
+        let _priorite = ArrierePlan::commencer();
+        menage::scan()
+    }).await;
+    page.menage_en_cours.set(None);
+    let Some(postes) = trouves else {
+        journal::erreur("ui.stockage", "La recherche de ce qui peut partir a planté");
+        page.etat.annoncer(format!("La recherche n'a pas pu aboutir. {}", crate::analyse::aide()), "erreur", 4500);
+        return;
+    };
+    let coches = coches_apres(&postes, page.menage.peek().as_deref(), &page.menage_coches.peek());
+    page.menage_coches.set(coches);
+    page.menage.set(Some(postes));
+}
+
+/// « Chercher ce qui peut partir » : rien d'autre ne se lance dans l'onglet pendant la recherche.
+fn chercher_menage(page: Page) {
+    if *page.etat.stockage_occupe.peek() {
+        return;
+    }
+    page.occuper(true);
+    spawn_forever(async move {
+        mesurer_menage(page).await;
+        page.occuper(false);
+    });
+}
+
+/// Relit l'espace du disque montré en haut. L'analyse affichée, s'il y en a une, n'est pas refaite : ses catégories
+/// datent d'avant, on le dit.
+async fn relire_espace(mut page: Page) {
+    let racine = page.racine.peek().clone();
+    let cible = racine.clone();
+    match en_fond(move || systeme::espace_disque(&cible).map_err(|erreur| erreur.to_string())).await {
+        Some(Ok(usage)) => {
+            page.espace.set(Some(usage));
+            let mut analyse_montree = false;
+            if let Some((resultat, _)) = page.resultat.write().as_mut() {
+                (resultat.utilise, resultat.libre) = (usage.utilise, usage.libre);
+                analyse_montree = true;
+            }
+            if analyse_montree {
+                page.info.set(Some((ANALYSE_A_RELANCER.to_string(), false)));
+            }
+        }
+        autre => journal::erreur("ui.stockage", &format!("Espace du disque {racine} non relu après la libération : {:?}",
+                                                        autre.and_then(|lu| lu.err()))),
+    }
+}
+
+/// « Libérer » : une seule confirmation pour tout ce qui est coché, puis suppression définitive, sans passer par la
+/// Corbeille. Seulement sur ce clic. Ensuite la liste est remesurée et l'espace du disque relu.
+async fn faire_de_la_place(mut page: Page) {
+    let etat = page.etat;
+    let coches = page.menage_coches.peek().clone();
+    if *etat.stockage_occupe.peek() || coches.is_empty() {
+        return;
+    }
+    // L'onglet reste occupé du clic à la fin. D'abord une nouvelle mesure : la confirmation donne les chiffres de
+    // maintenant, pas ceux d'une recherche faite il y a une heure (la Corbeille a pu se remplir entre-temps).
+    page.occuper(true);
+    mesurer_menage(page).await;
+    // Seulement ce que l'utilisateur avait coché lui-même : un poste apparu à l'instant ne part pas sans avoir été vu.
+    let choisis: Vec<Poste> = page.menage.peek().iter().flatten().filter(|poste| coches.contains(&poste.choix)).cloned().collect();
+    if choisis.is_empty() {
+        page.occuper(false);
+        etat.info("Il n'y a plus rien à libérer dans ce que tu avais coché.");
+        return;
+    }
+    let (titre, texte, details) = textes_menage(&choisis);
+    let total: i64 = choisis.iter().map(|poste| poste.taille).sum();
+    let feuille = Feuille::nouvelle(titre, texte, details).confirmer(format!("Libérer {}", taille_lisible(total)))
+        .destructif().icone("corbeille");
+    if !etat.demander(feuille).await {
+        page.occuper(false);
+        return;
+    }
+    page.menage_en_cours.set(Some("Libération en cours…"));
+    // Seuls les choix partent vers le module : c'est lui qui retrouve les dossiers, pas la page.
+    let choix: Vec<Choix> = choisis.iter().map(|poste| poste.choix.clone()).collect();
+    let libere = match en_fond(move || menage::liberer(&choix)).await {
+        Some(faits) => {
+            let (message, nature) = annonce_menage(&faits);
+            etat.annoncer(message, nature, 6000);
+            faits.iter().any(|fait| fait.libere > 0)
+        }
+        None => {
+            journal::erreur("ui.stockage", "La libération de place a planté");
+            etat.annoncer(format!("La libération n'a pas pu aboutir. {}", crate::analyse::aide()), "erreur", 6000);
+            true // une partie a pu partir avant le plantage
+        }
+    };
+    mesurer_menage(page).await;
+    if libere {
+        relire_espace(page).await;
+    }
+    page.occuper(false);
+}
+
+/// Coche ou décoche un poste (pas pendant une recherche ou une libération : la sélection ne bouge pas).
+fn basculer(page: Page, choix: &Choix) {
+    if *page.etat.stockage_occupe.peek() {
+        return;
+    }
+    let mut signal = page.menage_coches;
+    let mut coches = signal.write();
+    if !coches.remove(choix) {
+        coches.insert(choix.clone());
+    }
+}
+
+/// Une ligne de « Faire de la place » : case à cocher, nom, explication, taille et « Afficher ». Un clic sur la ligne
+/// coche ou décoche ; au clavier, Espace ou Entrée sur la case.
+#[component]
+fn LignePoste(poste: Poste) -> Element {
+    let page = use_context::<Page>();
+    let etat = page.etat;
+    let coche = page.menage_coches.read().contains(&poste.choix);
+    let occupe = *etat.stockage_occupe.read();
+    let (choix_clic, choix_clavier) = (poste.choix.clone(), poste.choix.clone());
+    let a_afficher = poste.a_afficher().map(str::to_string);
+    let nom_accessible = format!("{} : {}", poste.nom, taille_lisible(poste.taille));
+    // Le nombre de fichiers n'est écrit nulle part ailleurs (la Corbeille, mesurée par Windows, n'en donne pas).
+    let nombre = (poste.fichiers > 0)
+        .then(|| format!("{} {}", chiffres_groupes(poste.fichiers), if poste.fichiers == 1 { "fichier" } else { "fichiers" }));
+    rsx! {
+        div { class: if occupe { "ligne ligne-poste inactive" } else { "ligne ligne-poste" },
+            onclick: move |_| basculer(page, &choix_clic),
+            span { class: if coche { "case cochee" } else { "case" }, role: "checkbox", tabindex: "0", "aria-checked": "{coche}",
+                "aria-disabled": "{occupe}", "aria-label": "{nom_accessible}",
+                onkeydown: move |e: KeyboardEvent| {
+                    if matches!(e.key(), Key::Enter) || e.key() == Key::Character(" ".to_string()) {
+                        e.prevent_default(); // sinon Espace ferait défiler la page
+                        basculer(page, &choix_clavier);
+                    }
+                },
+                Icone { nom: "valide", taille: 12 }
+            }
+            div { class: "textes",
+                span { class: "t-fort", "{poste.nom}" }
+                span { class: "secondaire t-legende", "{poste.explication}" }
+            }
+            span { class: "taille t-chiffres", "data-bulle": nombre, "{taille_lisible(poste.taille)}" }
+            if let Some(cible) = a_afficher {
+                button { class: "lien",
+                    onclick: move |e: MouseEvent| {
+                        e.stop_propagation(); // « Afficher » ne coche pas la ligne
+                        montrer(etat, &cible, true);
+                    },
+                    Icone { nom: "ouvrir", taille: 12 }
+                    " Afficher"
+                }
+            }
+        }
+    }
+}
+
+/// La carte « Faire de la place » : utilisable sans avoir lancé l'analyse du disque.
+#[component]
+fn CarteMenage() -> Element {
+    let page = use_context::<Page>();
+    let occupe = *page.etat.stockage_occupe.read();
+    let en_cours = *page.menage_en_cours.read();
+    let postes = page.menage.read().clone();
+    let coches = page.menage_coches.read().clone();
+    let choisis: Vec<&Poste> = postes.iter().flatten().filter(|poste| coches.contains(&poste.choix)).collect();
+    let selection = taille_lisible(choisis.iter().map(|poste| poste.taille).sum());
+    let rien_de_coche = choisis.is_empty();
+    let a_des_postes = postes.as_ref().is_some_and(|postes| !postes.is_empty());
+    rsx! {
+        div { class: "verre menage",
+            div { class: "secondaire", "{TEXTE_MENAGE}" }
+            match &postes {
+                None => rsx! {},
+                Some(postes) if postes.is_empty() => rsx! { div { class: "t-carte", "Rien à libérer pour l'instant." } },
+                Some(postes) => rsx! {
+                    div { class: "postes",
+                        for poste in postes.iter().cloned() {
+                            LignePoste { key: "{poste.choix:?}", poste }
+                        }
+                    }
+                },
+            }
+            if let Some(message) = en_cours {
+                div { class: "secondaire", role: "status", "{message}" }
+            }
+            div { class: "pied-menage",
+                button { class: "secondaire", disabled: occupe, onclick: move |_| chercher_menage(page),
+                    Icone { nom: "analyser", taille: 14 }
+                    if postes.is_some() { " Chercher de nouveau" } else { " Chercher ce qui peut partir" }
+                }
+                if a_des_postes {
+                    div { class: "selection",
+                        span { class: "secondaire", "Sélection : " b { class: "t-chiffres", "{selection}" } }
+                        button { class: "destructif", disabled: occupe || rien_de_coche,
+                            onclick: move |_| { spawn_forever(faire_de_la_place(page)); },
+                            Icone { nom: "corbeille", taille: 13 }
+                            if rien_de_coche { " Libérer" } else { " Libérer {selection}" }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -499,6 +768,9 @@ pub fn PageStockage() -> Element {
         doublons_en_cours: Signal::new(false),
         progression_doublons: Signal::new(0.0),
         info_doublons: Signal::new(None),
+        menage: Signal::new(None),
+        menage_coches: Signal::new(HashSet::new()),
+        menage_en_cours: Signal::new(None),
         animer: Signal::new(0),
         etat,
     });
@@ -639,6 +911,8 @@ pub fn PageStockage() -> Element {
                         Progression { valeur: part }
                     }
                 }
+                div { class: "titre-section t-section", "Faire de la place" }
+                CarteMenage {}
                 if resultat.is_some() {
                     if !plus_gros.is_empty() {
                         div { class: "titre-section t-section", "Ce qui prend le plus de place" }
@@ -734,5 +1008,54 @@ mod tests {
         let (_, texte, details) = textes_suppression(r"C:\Temp\film.mkv", false, 1024, 1, None);
         assert!(texte.starts_with("Le fichier (1,0 Ko) sera supprimé"));
         assert!(!details.contains("désinstaller"));
+    }
+
+    fn poste(choix: Choix, nom: &str, taille: i64, coche: bool) -> Poste {
+        Poste { choix, nom: nom.to_string(), explication: "", taille, fichiers: 1, chemins: Vec::new(), coche }
+    }
+
+    #[test]
+    fn confirmation_du_menage() {
+        let go = 1024_i64.pow(3);
+        let cache = |nom: &str| poste(Choix::Compilation(format!(r"C:\Dev\{nom}\target")), &format!("{nom} › target"), go, false);
+        let postes = [poste(Choix::Temporaires, "Fichiers temporaires", 3 * go, true),
+                      poste(Choix::Graphique, "Cache des cartes graphiques", 16 * go, true),
+                      cache("appli"), cache("outil"), poste(Choix::Corbeille, "Corbeille", go / 2, false)];
+        let (titre, texte, details) = textes_menage(&postes);
+        assert_eq!(titre, "Libérer 21,5 Go ?");
+        assert_eq!(texte.lines().collect::<Vec<_>>(),
+                   ["• Fichiers temporaires (3,0 Go)", "• Cache des cartes graphiques (16,0 Go)",
+                    r"• appli › target (1,0 Go) : C:\Dev\appli\target", r"• outil › target (1,0 Go) : C:\Dev\outil\target",
+                    "• Corbeille (512,0 Mo)"]);
+        assert!(details.starts_with("Suppression définitive, sans passer par la Corbeille. Les fichiers en cours d'utilisation sont laissés.\n\n"));
+        // Un avertissement par sorte de poste coché : un seul pour les deux dossiers de compilation.
+        assert_eq!(details.matches("prochaine compilation").count(), 1);
+        assert!(details.contains("ne pourra plus être récupéré") && !details.contains("Navigateur"));
+        // Rien de particulier à dire : la précision s'arrête à la règle commune.
+        assert!(!textes_menage(&postes[..2]).2.contains('\n'));
+    }
+
+    #[test]
+    fn annonces_du_menage() {
+        let fait = |libere: i64, reste: i64| Libere { choix: Choix::Temporaires, libere, reste };
+        let go = 1024_i64.pow(3);
+        assert_eq!(annonce_menage(&[fait(20 * go, 0), fait(go, 0)]), ("21,0 Go libérés.".to_string(), "valide"));
+        assert_eq!(annonce_menage(&[fait(20 * go, 0), fait(0, 2048)]),
+                   ("20,0 Go libérés. 2,0 Ko n'ont pas pu partir : des fichiers sont en cours d'utilisation.".to_string(), "valide"));
+        assert_eq!(annonce_menage(&[fait(0, 2048)]).1, "erreur");
+        assert_eq!(annonce_menage(&[]).1, "info");
+    }
+
+    #[test]
+    fn cases_gardees_apres_une_nouvelle_recherche() {
+        let cache = Choix::Compilation(r"C:\Dev\appli\target".to_string());
+        let anciens = [poste(Choix::Temporaires, "", 1, true), poste(Choix::Plantages, "", 1, true), poste(cache.clone(), "", 1, false)];
+        // Première recherche : les réglages d'avance.
+        assert_eq!(coches_apres(&anciens, None, &HashSet::new()), HashSet::from([Choix::Temporaires, Choix::Plantages]));
+        // L'utilisateur décoche les plantages et coche le dossier de compilation ; la Corbeille apparaît ensuite.
+        let choisis = HashSet::from([Choix::Temporaires, cache.clone()]);
+        let nouveaux = [poste(Choix::Plantages, "", 1, true), poste(Choix::Graphique, "", 1, true), poste(cache.clone(), "", 1, false),
+                        poste(Choix::Corbeille, "", 1, false)];
+        assert_eq!(coches_apres(&nouveaux, Some(&anciens), &choisis), HashSet::from([Choix::Graphique, cache]));
     }
 }

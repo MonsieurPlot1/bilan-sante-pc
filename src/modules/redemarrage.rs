@@ -10,7 +10,7 @@ const CLES_EN_ATTENTE: [&str; 2] = [
     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending",
 ];
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Redemarrage {
     pub constats: Vec<String>,
     pub jours: f64,

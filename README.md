@@ -46,7 +46,27 @@ L'application s'affiche avec WebView2, présent d'origine sur Windows 11.
   du pilote de batterie de Windows. Si le PC ne donne pas cette information, l'application l'écrit
   au lieu d'inventer un chiffre.
 
+## Le dernier bilan, et ce qui se prépare
+
+À l'ouverture, l'application réaffiche tout de suite ton dernier bilan, avec sa date. S'il a plus de 12 heures,
+l'analyse repart toute seule une seconde plus tard (jamais au tout premier lancement : c'est toi qui cliques).
+
+Si ton disque se remplit, l'encadré « Depuis la dernière fois » dit quand il sera plein à ce rythme : « À ce rythme
+(0,7 Go de plus par jour depuis le 24/11), le disque de Windows sera plein vers le 3 janvier. » Il faut pour ça deux
+analyses espacées d'au moins une semaine, et la phrase n'apparaît pas si c'est dans plus de six mois.
+
 ## L'onglet Stockage
+
+En haut, la carte « Faire de la place » cherche en quelques secondes ce qui se refabrique tout seul, sans attendre
+l'analyse du disque : les fichiers temporaires de plus d'un jour, le cache des navigateurs (Chrome, Edge, Firefox),
+le cache des cartes graphiques, les rapports de plantage, et, pas cochés d'avance, les dossiers de compilation de
+Rust (le `target` de Cargo) et la Corbeille. Tu coches ce qui peut partir, le total s'affiche, et le bouton
+« Libérer » efface le tout après une seule confirmation qui liste chaque ligne, avec les chiffres du moment. C'est
+définitif : rien ne passe par la Corbeille. Les fichiers en cours d'utilisation sont laissés.
+
+Dans le dossier temporaire, ce qui ressemble à un fichier personnel reste toujours, même vieux : documents, photos,
+vidéos, musique et projets de création. Des logiciels comme Blender y rangent leurs sauvegardes automatiques, et un
+document ouvert depuis un zip ou un mail y est enregistré.
 
 Il montre ce qui prend de la place sur un disque : les plus gros dossiers et fichiers, et 12 catégories
 (Système, Applications, Jeux, Vidéos, Photos, Musique, Documents, Archives, Fichiers temporaires, Corbeille,
@@ -98,11 +118,15 @@ bouton ouvre seulement la page de la nouvelle version sur GitHub, pour la télé
 ## Ce qu'elle ne fait jamais
 
 - Elle ne modifie, ne supprime et ne désactive rien : elle se contente de lire.
-  Quatre exceptions, qui n'agissent que si tu cliques dessus et que tu confirmes :
+  Cinq exceptions, qui n'agissent que si tu cliques dessus et que tu confirmes :
   - le bouton « Vider la Corbeille » (confirmation dans la fenêtre de Windows). Pense à vérifier
     la Corbeille avant : c'est définitif ;
   - les boutons « Supprimer » de l'onglet Stockage, qui effacent définitivement un fichier ou un
     dossier, sans passer par la Corbeille : vérifie avec « Afficher » avant de confirmer ;
+  - le bouton « Libérer » de la carte « Faire de la place », qui efface définitivement ce que tu as coché
+    parmi ce qui se refabrique tout seul. Il ne touche jamais à Windows, à tes dossiers personnels ni aux
+    logiciels eux-mêmes, et ne suit jamais un raccourci vers un autre dossier. Si tu coches la Corbeille,
+    elle est vidée sans la fenêtre de Windows : la confirmation de l'application l'a déjà listée ;
   - le bouton « Mettre à jour », qui remplace seulement les fichiers de l'application elle-même ;
   - le bouton « Mettre à jour les pilotes », qui installe les pilotes proposés par Windows Update et le
     pilote NVIDIA plus récent (Windows demande ton autorisation ; le fichier de NVIDIA n'est lancé que s'il
@@ -114,7 +138,8 @@ bouton ouvre seulement la page de la nouvelle version sur GitHub, pour la télé
 - Elle n'envoie aucune donnée sur toi ni sur ton PC : tout reste sur ton PC. Elle n'utilise le réseau
   que pour le test de l'onglet Connexion, quand tu le lances, avec des données de test, et pour les
   mises à jour : la liste des versions à l'ouverture, puis le téléchargement si tu cliques sur
-  « Mettre à jour ». Et pour les pilotes : à chaque analyse, si le PC a une carte NVIDIA, elle demande au
+  « Mettre à jour ». Et pour les pilotes : à chaque analyse (celle que tu lances, et celle qui repart toute
+  seule à l'ouverture quand le dernier bilan a plus de 12 heures), si le PC a une carte NVIDIA, elle demande au
   site de NVIDIA la dernière version de son pilote (seuls les numéros de produit de la carte et la version
   de Windows partent), puis le télécharge si tu cliques sur « Mettre à jour les pilotes ».
 
@@ -124,6 +149,9 @@ dossier ; le temps d'une mise à jour des pilotes, dans `pilotes`, effacé ensui
 - `historique.json` : les chiffres de chaque analyse (date, scores, espace disque utilisé), pour
   l'encadré « Depuis la dernière fois » (avec l'évolution du disque sur le dernier mois) et le graphique.
   Aucun nom de programme ni de fichier. Le bouton « Effacer l'historique » le supprime.
+- `dernier_bilan.json` : ton dernier bilan en entier, pour le réafficher à l'ouverture. Lui contient ce que
+  la fenêtre montre : des noms de programmes et de dossiers. Il ne quitte pas ton PC, et le bouton « Effacer
+  l'historique » le supprime aussi.
 - `reglages.json` : le mode clair ou sombre choisi avec le bouton en haut de la fenêtre (sans ce
   fichier, l'application suit le mode de Windows) ;
 - `webview` : le dossier de travail de WebView2, le moteur de Windows qui dessine la fenêtre.

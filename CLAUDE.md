@@ -15,6 +15,16 @@ App Windows grand public : scanne le PC et explique en français clair pourquoi 
   Pilotes et son conseil, `src/modules/installation_pilotes.rs`) : après confirmation, il installe en administrateur
   (Windows demande l'autorisation) les pilotes proposés par Windows Update et le pilote NVIDIA plus récent,
   téléchargé depuis le site de NVIDIA et vérifié (signature de NVIDIA). Pas de point de restauration (à ma demande).
+  Et, à ma demande, le bouton « Libérer » de la carte « Faire de la place » (onglet Stockage,
+  `src/modules/menage.rs`) : après une seule confirmation qui liste tout, il efface définitivement ce qui est coché
+  parmi ce qui se refabrique tout seul : fichiers temporaires de plus de 24 h (jamais ce qui ressemble à un fichier
+  personnel, `stockage::semble_personnel` : Blender et d'autres rangent leurs sauvegardes automatiques dans le dossier
+  temporaire), cache des navigateurs, cache des cartes graphiques, rapports de plantage, et, pas cochés d'avance, les
+  dossiers de compilation de Cargo (`CACHEDIR.TAG` et `.rustc_info.json`, sans `.git`) et la Corbeille (vidée alors
+  sans la confirmation de Windows : celle de l'application l'a listée). `menage::liberer` ne reçoit que les postes
+  choisis et retrouve elle-même les dossiers ; elle ne suit jamais un lien ni une jonction, ne touche à rien de ce
+  que `stockage::supprimable` protège, et ne vide le dossier temporaire que s'il en a l'air (nommé Temp ou Tmp, ou
+  rangé dans celui du profil, hors des dossiers personnels). La confirmation est faite sur une mesure toute fraîche.
   Aucune autre action ne s'ajoute sans mon accord explicite.
   Les boutons « Ouvrir » des conseils ne font qu'ouvrir une page des Paramètres, un dossier ou un outil de Windows,
   sauf celui du conseil des pilotes (« Mettre à jour les pilotes », cible `bilan:`), qui demande confirmation.
@@ -23,7 +33,8 @@ App Windows grand public : scanne le PC et explique en français clair pourquoi 
   hasard avec les serveurs de Cloudflare (speed.cloudflare.com) ; et les mises à jour (`src/modules/mise_a_jour.rs`) :
   à l'ouverture, une requête à GitHub pour la liste des versions publiées (seulement le nom et la version de
   l'appli), puis, sur clic, le téléchargement de l'installateur depuis GitHub ; et les pilotes (`src/modules/pilotes.rs`) :
-  à chaque analyse, sur un PC qui a une carte NVIDIA, deux requêtes au site de NVIDIA pour la dernière version de son
+  à chaque analyse (y compris celle qui repart toute seule à l'ouverture quand le dernier bilan a plus de 12 heures, à
+  ma demande), sur un PC qui a une carte NVIDIA, deux requêtes au site de NVIDIA pour la dernière version de son
   pilote (seuls les numéros de produit de la carte et la version de Windows partent), puis, sur clic, le
   téléchargement de ce pilote ; Windows Update, lui, est lu sur le PC (dernière recherche de Windows), et c'est Windows
   qui télécharge ses pilotes à l'installation. Rien d'autre sur le PC ni sur l'utilisateur ne part, et aucun autre
@@ -55,6 +66,15 @@ coupé ; jamais `title`, qui donnerait la bulle du navigateur.
   lancent jamais PowerShell, n'utilisent pas le réseau et n'installent rien (ces fonctions sont remplacées quand on compile
   les tests : `#[cfg(test)]`).
 - Onglet à part, hors du bilan : stockage (`src/modules/stockage.rs`, page `src/ui/stockage.rs`), ce qui occupe un disque en 12 catégories, et doublons (`src/modules/doublons.rs`), fichiers et dossiers personnels au contenu identique.
+- Dans l'onglet Stockage, sans attendre l'analyse du disque : ménage (`src/modules/menage.rs`), la carte « Faire de la
+  place ». `scan` mesure en lecture seule, `liberer` efface (voir la règle LECTURE SEULE). Les tests n'effacent jamais
+  rien sur le vrai PC : `liberer` et le vidage de la Corbeille sont remplacés quand on compile les tests, et tout se
+  teste sur un faux disque (`scan_avec`, `liberer_avec`).
+- Dernier bilan (`src/dernier_bilan.rs`) : le résultat complet de la dernière analyse, gardé dans
+  `%LOCALAPPDATA%\BilanSantePC\dernier_bilan.json` et réaffiché à l'ouverture. S'il a plus de
+  `config::ANALYSE_AUTO_HEURES`, l'analyse repart toute seule (jamais au tout premier lancement). Contrairement à
+  l'historique, ce fichier contient des noms de programmes et de dossiers ; « Effacer l'historique » l'efface aussi.
+  La prévision « le disque sera plein vers le… » est calculée dans `src/historique.rs`.
 - Onglet à part, hors du bilan : connexion (`src/modules/connexion.rs`, page `src/ui/connexion.rs`), la liaison avec la box (lue auprès de Windows) et le test de débit sur clic. Les tests n'utilisent jamais le réseau (ils passent par un faux `Banc`).
 - Hors du bilan : mises à jour (`src/modules/mise_a_jour.rs`, bouton « Mettre à jour » de la barre du haut).
   L'installateur téléchargé (Inno Setup, `installateur.iss`), lancé sans questions avec `/ATTENDRE=<pid>`, remplace
