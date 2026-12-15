@@ -1,5 +1,23 @@
 # Journal des versions
 
+## v0.7.0 - 2026-12-15
+
+- Nouvelle carte « Faire de la place » dans l'onglet Stockage : en quelques secondes, elle trouve ce qui se
+  refabrique tout seul (fichiers temporaires de plus d'un jour, cache des navigateurs, cache des cartes graphiques,
+  rapports de plantage et, pas cochés d'avance, les dossiers de compilation de Rust et la Corbeille). Tu coches ce
+  qui peut partir, le total s'affiche, et un seul bouton libère le tout après une confirmation qui liste chaque
+  ligne. C'est définitif, sans passer par la Corbeille ; les fichiers en cours d'utilisation sont laissés.
+- Dans le dossier temporaire, ce qui ressemble à un fichier personnel reste toujours, même vieux : documents, photos,
+  vidéos, musique et projets (les sauvegardes automatiques de Blender y sont rangées).
+- À l'ouverture, l'application réaffiche ton dernier bilan avec sa date, au lieu de « Pas encore analysé ». S'il a
+  plus de 12 heures, l'analyse repart toute seule (jamais au tout premier lancement).
+- Prévision : si ton disque se remplit, l'encadré « Depuis la dernière fois » dit quand il sera plein à ce rythme.
+- Le conseil du disque presque plein et la carte « Fichiers inutiles » mènent à « Faire de la place ».
+- Pour réafficher le dernier bilan, l'application garde un nouveau fichier sur ton PC, `dernier_bilan.json` : il
+  contient ce que la fenêtre montre et ne quitte pas ton PC ; « Effacer l'historique » l'efface aussi. L'analyse qui
+  repart toute seule demande, comme les autres, la dernière version du pilote au site de NVIDIA si le PC a une carte
+  NVIDIA.
+
 ## v0.6.1 - 2026-11-01
 
 - L'onglet Stockage analyse un disque environ 3 fois plus vite, avec les mêmes résultats.
